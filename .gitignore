@@ -1,0 +1,7 @@
+build/
+dist/
+gen/__pycache__/
+*.pyc
+*.sass.tmp
+*.log
+.DS_Store
