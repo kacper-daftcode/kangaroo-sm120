@@ -171,6 +171,8 @@ if __name__ == "__main__":
         body = "\n".join("    " + l for l in sch)
         cold_s = "\n".join(cold).replace(".rare_ov2_", f".rare_ov2_{name}_").replace(".ret_ov2_", f".ret_ov2_{name}_")
         body = body.replace(".rare_ov2_", f".rare_ov2_{name}_").replace(".ret_ov2_", f".ret_ov2_{name}_")
+        # gen_2way_sqraddmod aliases O[12..13] into add_reg[0..1] (R8..R9, R60..R61) and accumulates into NT[0] (R48, R100):
+        # reload B1/B2 & zero NT inside loop only for w=1 verify variant, or pass n_rep via pRep parameter!
         parts.append(f"""
 .entry {name}
     .reg R0-R{regcnt-3}
@@ -179,49 +181,41 @@ if __name__ == "__main__":
     .param u64 pB
     .param u64 pO
     .param u64 pClk
+    .param u32 nRep
     [B------:R-:W0:-:S02] LDCU.64 UR4, c[0x0][0x358] ;
-    [B------:R-:W0:-:S02] LDC.64 R104, c[0x0][0x380] ;
-    [B------:R-:W0:-:S02] LDC.64 R106, c[0x0][0x388] ;
-    [B------:R-:W0:-:S02] LDC.64 R108, c[0x0][0x390] ;
-    [B------:R-:W0:-:S02] LDC.64 R110, c[0x0][0x398] ;
+    [B------:R-:W0:-:S02] LDCU.64 UR6, c[0x0][0x380] ;
+    [B------:R-:W0:-:S02] LDCU.64 UR8, c[0x0][0x388] ;
+    [B------:R-:W0:-:S02] LDCU.64 UR10, c[0x0][0x390] ;
+    [B------:R-:W0:-:S02] LDCU.64 UR12, c[0x0][0x398] ;
+    [B------:R-:W0:-:S02] LDCU UR14, c[0x0][0x3a0] ;
     [B------:R-:W0:-:S02] S2R R112, SR_TID.X ;
-    [B------:R-:W-:-:S01] UMOV UR63, 0x0 ;
     [B0-----:R-:W-:-:S05] SHF.L.U32 R113, R112, 0x5, RZ ;
-    [B------:R-:W-:-:S04] IADD3 R104, P0, PT, R104, R113, RZ ;
-    [B------:R-:W-:-:S05] IADD3.X R105, PT, PT, R105, RZ, RZ, P0, !PT ;
-    [B------:R-:W-:-:S04] IADD3 R106, P0, PT, R106, R113, RZ ;
-    [B------:R-:W-:-:S05] IADD3.X R107, PT, PT, R107, RZ, RZ, P0, !PT ;
-    [B------:R-:W-:-:S04] IADD3 R108, P0, PT, R108, R113, RZ ;
-    [B------:R-:W-:-:S05] IADD3.X R109, PT, PT, R109, RZ, RZ, P0, !PT ;
     [B------:R-:W-:-:S05] SHF.L.U32 R114, R112, 0x2, RZ ;
-    [B------:R-:W-:-:S04] IADD3 R110, P0, PT, R110, R114, RZ ;
-    [B------:R-:W-:-:S05] IADD3.X R111, PT, PT, R111, RZ, RZ, P0, !PT ;
-    [B------:R-:W0:-:S02] LDG.E.128 R0,  desc[UR4][R104.64] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R4,  desc[UR4][R104.64+0x10] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R8,  desc[UR4][R106.64] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R12, desc[UR4][R106.64+0x10] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R52, desc[UR4][R104.64] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R56, desc[UR4][R104.64+0x10] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R60, desc[UR4][R106.64] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R64, desc[UR4][R106.64+0x10] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R0,  [R113.U32+UR6] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R4,  [R113.U32+UR6+0x10] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R8,  [R113.U32+UR8] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R12, [R113.U32+UR8+0x10] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R52, [R113.U32+UR6] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R56, [R113.U32+UR6+0x10] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R60, [R113.U32+UR8] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R64, [R113.U32+UR8+0x10] ;
     [B0-----:R-:W-:-:S01] MOV R48, 0x0 ;
     [B------:R-:W-:-:S01] MOV R49, 0x0 ;
     [B------:R-:W-:-:S01] MOV R100, 0x0 ;
     [B------:R-:W-:-:S01] MOV R101, 0x0 ;
-    [B------:R-:W-:-:S05] UMOV UR10, {hex(N_REP)} ;
-    [B------:R-:W-:-:S05] BAR.SYNC.DEFER_BLOCKING 0x0 ;
-    [B------:R-:W0:-:S05] CS2R.32 R115, SR_CLOCKLO ;
-    [B0-----:R-:W-:-:S01] NOP ;
+    [B------:R-:W-:-:S06] BAR.SYNC.DEFER_BLOCKING 0x0 ;
+    [B------:R-:W-:-:S06] MEMBAR.ALL.CTA ;
+    [B------:R-:W-:-:S06] CS2R.32 R115, SR_CLOCKLO ;
 .lp_{name}:
 {body}
-    [B------:R-:W-:-:S04] UIADD3 UR10, UPT, UPT, UR10, -0x1, UR63 ;
-    [B------:R-:W-:-:S11] UISETP.NE.AND UP0, UPT, UR10, UR63, UPT ;
+    [B------:R-:W-:-:S04] UIADD3 UR14, UPT, UPT, UR14, -0x1, URZ ;
+    [B------:R-:W-:-:S11] UISETP.NE.AND UP0, UPT, UR14, URZ, UPT ;
     [B------:R-:W-:Y:S01] BRA.U UP0, .lp_{name} ;
-    [B------:R-:W0:-:S05] CS2R.32 R116, SR_CLOCKLO ;
-    [B0-----:R-:W-:-:S05] IADD3 R117, PT, PT, R116, -R115, RZ ;
-    [B------:R0:W-:-:S02] STG.E.128 desc[UR4][R108.64], R16 ;
-    [B------:R0:W-:-:S02] STG.E.128 desc[UR4][R108.64+0x10], R20 ;
-    [B------:R0:W-:-:S02] STG.E desc[UR4][R110.64], R117 ;
+    [B------:R-:W-:-:S06] CS2R.32 R116, SR_CLOCKLO ;
+    [B------:R-:W-:-:S05] IADD3 R117, PT, PT, R116, -R115, RZ ;
+    [B------:R0:W-:-:S02] STG.E.128 [R113.U32+UR10], R16 ;
+    [B------:R0:W-:-:S02] STG.E.128 [R113.U32+UR10+0x10], R20 ;
+    [B------:R0:W-:-:S02] STG.E [R114.U32+UR12], R117 ;
     [B0-----:R-:W-:-:S05] EXIT ;
 {cold_s}
 .endentry
@@ -258,14 +252,16 @@ if __name__ == "__main__":
     for name, _, _, w, _, ef in entries:
         fn = ctypes.c_void_p(); lib.cuModuleGetFunction(ctypes.byref(fn), mod, name.encode())
         a0, a1, a2, a3 = ctypes.c_uint64(dA.value), ctypes.c_uint64(dB.value), ctypes.c_uint64(dO.value), ctypes.c_uint64(dC.value)
-        args = (ctypes.c_void_p * 4)(ctypes.addressof(a0), ctypes.addressof(a1), ctypes.addressof(a2), ctypes.addressof(a3))
-        # First verify at w=1!
-        assert lib.cuLaunchKernel(fn, 1,1,1, 32,1,1, 0, None, args, None) == 0; lib.cuCtxSynchronize()
+        n1, nr = ctypes.c_uint32(1), ctypes.c_uint32(N_REP)
+        args_v = (ctypes.c_void_p * 5)(ctypes.addressof(a0), ctypes.addressof(a1), ctypes.addressof(a2), ctypes.addressof(a3), ctypes.addressof(n1))
+        args_m = (ctypes.c_void_p * 5)(ctypes.addressof(a0), ctypes.addressof(a1), ctypes.addressof(a2), ctypes.addressof(a3), ctypes.addressof(nr))
+        # First verify at w=1 (nRep=1 so in-place add_reg aliasing in sqraddmod is exact)!
+        assert lib.cuLaunchKernel(fn, 1,1,1, 32,1,1, 0, None, args_v, None) == 0; lib.cuCtxSynchronize()
         ob = (ctypes.c_uint32*(32*8))(); lib.cuMemcpyDtoH_v2(ob, dO, 32*32)
         bad = sum(1 for t in range(32) if sum(ob[t*8+k]<<(32*k) for k in range(8))%P != ef(va[t], vb[t]))
-        # Measure at w!
+        # Measure at w (nRep=N_REP)!
         for _ in range(3):
-            assert lib.cuLaunchKernel(fn, 1,1,1, w*32,1,1, 0, None, args, None) == 0; lib.cuCtxSynchronize()
+            assert lib.cuLaunchKernel(fn, 1,1,1, w*32,1,1, 0, None, args_m, None) == 0; lib.cuCtxSynchronize()
         clks = (ctypes.c_uint32*(w*32))(); lib.cuMemcpyDtoH_v2(clks, dC, w*32*4)
         wc = [clks[wi*32]/(N_REP*2) for wi in range(w)]
         print(f"{name:12s} w={w:2d}: w1_exact={32-bad}/32 | min={min(wc):7.2f} avg={sum(wc)/len(wc):7.2f} max={max(wc):7.2f} | tp(max)={w*1000/max(wc):7.3f}")

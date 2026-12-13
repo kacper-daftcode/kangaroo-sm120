@@ -95,7 +95,6 @@ def build_fast_kernel_inv(k2_warps=8, max_warps=4096, q_margin=2, max_active_war
 
     # ---- Prologue ----
     emit(f"    [B------:R-:W0:Y:S01] S2R {TmpS}, SR_TID.X ;")
-    emit(f"    [B------:R-:W-:Y:S01] UMOV UR63, 0x0 ;")
     emit(f"    [B------:R-:W0:Y:S01] LDCU.64 {CPolicy}, c[0x0][0x358] ;")
     emit(f"    [B------:R-:W0:Y:S01] LDCU.64 {InvBase}, c[0x0][0x3c0] ;")
     emit(f"    [B------:R-:W0:Y:S02] LDCU {uStopThr}, c[0x0][0x3d0] ;")
@@ -118,7 +117,7 @@ def build_fast_kernel_inv(k2_warps=8, max_warps=4096, q_margin=2, max_active_war
         emit(f".wait32_{tag}:")
         emit(f"    [B------:R-:W0:Y:S02] @P0 LDG.E.EL.STRONG.GPU {qVal}, [{qOfs}.U32+{InvBase}+{hex(OFF_QUEUE)}] ;")
         emit(f"    [B0-----:R-:W-:-:S05] SHF.R.U32.HI {TmpS}, RZ, 0xc, {qVal} ;")
-        emit(f"    [B------:R-:W-:-:S05] SGXT.U32 {dst_cid}, {qVal}, 0xc ;")
+        emit(f"    [B------:R-:W-:-:S06] SGXT.U32 {dst_cid}, {qVal}, 0xc ;")
         emit(f"    [B------:R-:W-:-:S13] ISETP.NE.AND P1, PT, {dst_cid}, RZ, PT ;")
         emit(f"    [B------:R-:W-:-:S13] ISETP.EQ.AND P1, PT, {TmpS}, {qEpoch}, P1 ;")
         emit(f"    [B------:R-:W-:-:S13] PLOP3.LUT P0, PT, P0, P1, PT, 0x20, 0x0 ;")
@@ -213,7 +212,7 @@ def build_fast_kernel_inv(k2_warps=8, max_warps=4096, q_margin=2, max_active_war
         emit_expand_reg("c0", Ro1, P01, P23, V0, V1, V2, V3, cOfs0, cid0)
         emit(f"    [B----4-:R-:W-:Y:S01] BRA.U .inv_main_loop ;")
     else:
-        emit(f"    [B------:R-:W-:-:S13] UISETP.NE.AND UP0, UPT, {uHasB1}, UR63, UPT ;")
+        emit(f"    [B------:R-:W-:-:S13] UISETP.NE.AND UP0, UPT, {uHasB1}, URZ, UPT ;")
         emit(f"    [B------:R-:W-:Y:S01] BRA.U !UP0, .bwd_single ;")
         # inv_Q0 = Ro1 * Q1 -> A1, inv_Q1 = Ro1 * Q0 -> InvQ1 (persistent!)
         lines.extend("    " + s for s in gen_2way_mulmod(

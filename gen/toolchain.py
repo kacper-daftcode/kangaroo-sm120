@@ -6,6 +6,7 @@ Overrides (all optional):
   NVDISASM_BIN  Path to nvdisasm for Gate-1 OPEX audit (optional; skipped if not found)
 """
 import glob
+import json
 import os
 import shutil
 import subprocess
@@ -28,6 +29,7 @@ def find_cubit():
         os.path.join(REPO_ROOT, "cubit", "target", "release", "cubit"),
         os.path.join(os.path.dirname(REPO_ROOT), "cubit", "target", "release", "cubit"),
         os.path.expanduser("~/cubit/target/release/cubit"),
+        "/root/workspace/btcpuzzle-cubit/cubit/target/release/cubit",
         "/workspace/cubit/target/release/cubit",
     ]
     for p in candidates:
@@ -78,6 +80,7 @@ def find_nvdisasm():
         "/usr/local/cuda/bin/nvdisasm",
         "/usr/local/cuda-13.0/bin/nvdisasm",
         "/usr/local/cuda-13/bin/nvdisasm",
+        "/workspace/flare-test/src/.venv/lib/python3.12/site-packages/nvidia/cu13/bin/nvdisasm",
     ]
     candidates += sorted(
         glob.glob("/usr/local/lib/python*/dist-packages/triton/backends/nvidia/bin/nvdisasm")
@@ -113,18 +116,44 @@ def assemble_cubin(sass_lines, out_cubin, keep_sass=False):
         tmp_ctx.close()
         sass_path = tmp_ctx.name
 
+    verify_json_path = None
+    env = os.environ.copy()
+    if os.environ.get("CUBIT_STRICT_VERIFY") == "1":
+        vj = tempfile.NamedTemporaryFile(mode="w", suffix=".jsonl", delete=False)
+        vj.close()
+        verify_json_path = vj.name
+        env["CUBIT_VERIFY_JSON"] = verify_json_path
+        env["CUBIT_VERIFY_FLOW"] = "1"
+
     try:
         r = subprocess.run(
             [cubit, "asm", "--table", table, sass_path, "-o", out_cubin],
             capture_output=True,
             text=True,
+            env=env,
         )
         if r.returncode != 0:
             sys.stderr.write(r.stdout + "\n" + r.stderr + "\n")
             raise RuntimeError(f"cubit asm failed (rc={r.returncode}) for {out_cubin}")
+        if verify_json_path and os.path.isfile(verify_json_path):
+            with open(verify_json_path) as vf:
+                for line in vf:
+                    rep = json.loads(line)
+                    kname = rep.get("kernel", "?")
+                    raw = rep.get("flow", {}).get("raw", 0)
+                    dep_cell = rep.get("dep", {}).get("below_cell", 0)
+                    dep_arm = rep.get("dep", {}).get("barrier_arm", 0)
+                    reuse_rw = rep.get("reuse", {}).get("rewritten", 0)
+                    if raw or dep_cell or dep_arm or reuse_rw:
+                        raise RuntimeError(
+                            f"CUBIT_STRICT_VERIFY FAILED for {out_cubin} ({kname}): "
+                            f"raw={raw}, dep_cell={dep_cell}, dep_arm={dep_arm}, reuse_rewritten={reuse_rw}"
+                        )
     finally:
         if tmp_ctx is not None and os.path.exists(sass_path):
             os.unlink(sass_path)
+        if verify_json_path and os.path.exists(verify_json_path):
+            os.unlink(verify_json_path)
 
     opex_cnt = None
     if nvdis:

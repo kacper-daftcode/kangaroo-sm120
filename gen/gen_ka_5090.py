@@ -74,7 +74,7 @@ SaveRegs   = R(148, 96)   # R148..R243 (12 points X[0..11] of Half 0!)
 V_yB       = R(244, 8)    # R244..R251
 LS         = "R252"
 
-# ---- Uniform Registers (UR63 = 0, UR56 used by opt_inv!) ----
+# ---- Uniform Registers (URZ = 0, UR56 used by opt_inv!) ----
 CPolicy         = "UR0"
 IterCnt         = "UR2"
 BlockCnt        = "UR3"
@@ -84,7 +84,7 @@ DbgBase         = "UR8"
 uGrStride       = "UR10"
 uPartStride     = "UR11"
 uTwoGrStride    = "UR12"
-uTwoThrCnt      = "UR13"
+uThrCnt         = "UR13"
 uLastGrOfs      = "UR14"  # (HALF_GROUP - 1) * uGrStride
 uGrLoopCnt      = "UR15"
 uMaskA          = "UR16"
@@ -109,7 +109,7 @@ L1S2Base        = "UR36"
 LastPntsBase    = "UR38"
 uDP_Mask        = "UR40"
 JumpsListBase   = "UR42"
-uThrCnt         = "UR44"
+uTwoThrCnt      = "UR44"  # Paired with uKangGrInd (UR45) -> single 64-bit URF pair (RD6 #020)
 uKangGrInd      = "UR45"
 uKangCnt        = "UR46"
 DPTableBaseB    = "UR48"
@@ -241,7 +241,6 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     emit(f"    [B------:R-:W0:Y:S01] S2R {tThr}, SR_TID.X ;")
     emit(f"    [B------:R-:W0:Y:S01] S2R {tBlk}, SR_CTAID.X ;")
     emit(f"    [B------:R-:W0:Y:S01] S2UR {uBlockID}, SR_CTAID.X ;")
-    emit(f"    [B------:R-:W-:Y:S01] UMOV UR63, 0x0 ;")
     emit(f"    [B------:R-:W0:Y:S01] LDCU.64 {CPolicy}, c[0x0][0x358] ;")
     emit(f"    [B------:R-:W0:Y:S01] LDCU.64 {L2Base}, c[0x0][0x380] ;")
     emit(f"    [B------:R-:W0:Y:S01] LDCU.64 {j12Base}, c[0x0][0x388] ;")
@@ -258,42 +257,42 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     emit(f"    [B------:R-:W0:Y:S02] LDCU {uDP_Mask}, c[0x0][0x3d4] ;")
 
     emit(f"    [B0-----:R-:W-:-:S04] IMAD {gID}, {tBlk}, 0x100, {tThr} ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uThrCnt}, {BlockCnt}, 0x100, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTwoThrCnt}, {uThrCnt}, 0x2, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uKangCnt}, {uThrCnt}, {hex(group_size)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uGrStride}, {BlockCnt}, {hex(256*32)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTwoGrStride}, {uGrStride}, 0x2, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uLastGrOfs}, {uGrStride}, {hex(half_group-1)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uPartStride}, {uGrStride}, {hex(group_size)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uPartStrideDbl}, {uGrStride}, {hex(2*group_size)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uHalfPartStride}, {uGrStride}, {hex(half_group)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uHalfCStride}, {uGrStride}, {hex(half_c)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uYPrevOfs}, UPT, UPT, {uPartStride}, -{uGrStride}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uYPrev2Ofs}, UPT, UPT, {uYPrevOfs}, -{uGrStride}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTmpTmp0}, {uGrStride}, {hex(half_c - 2)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCLastPairOfs}, UPT, UPT, {uPartStrideDbl}, {uTmpTmp0}, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uThrCnt}, {BlockCnt}, 0x100, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTwoThrCnt}, {uThrCnt}, 0x2, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uKangCnt}, {uThrCnt}, {hex(group_size)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uGrStride}, {BlockCnt}, {hex(256*32)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTwoGrStride}, {uGrStride}, 0x2, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uLastGrOfs}, {uGrStride}, {hex(half_group-1)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uPartStride}, {uGrStride}, {hex(group_size)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uPartStrideDbl}, {uGrStride}, {hex(2*group_size)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uHalfPartStride}, {uGrStride}, {hex(half_group)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uHalfCStride}, {uGrStride}, {hex(half_c)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uYPrevOfs}, UPT, UPT, {uPartStride}, -{uGrStride}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uYPrev2Ofs}, UPT, UPT, {uYPrevOfs}, -{uGrStride}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTmpTmp0}, {uGrStride}, {hex(half_c - 2)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCLastPairOfs}, UPT, UPT, {uPartStrideDbl}, {uTmpTmp0}, URZ ;")
     # Precompute Compact-C base deltas: uCDeltaH0 = 2*Part - 5*gr, uCDeltaH1 = 2*Part - 7*gr!
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTmpTmp0}, {uGrStride}, 0x5, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCDeltaH0}, UPT, UPT, {uPartStrideDbl}, -{uTmpTmp0}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCDeltaH1}, UPT, UPT, {uCDeltaH0}, -{uTwoGrStride}, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTmpTmp0}, {uGrStride}, 0x5, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCDeltaH0}, UPT, UPT, {uPartStrideDbl}, -{uTmpTmp0}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCDeltaH1}, UPT, UPT, {uCDeltaH0}, -{uTwoGrStride}, URZ ;")
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uOne}, 0x1 ;")
-    emit(f"    [B------:R-:W-:-:S06] UIADD3 {uTmpTmp1}, UPT, UPT, {IterCnt}, {hex(MD_LEN)}, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S06] UIADD3 {uTmpTmp1}, UPT, UPT, {IterCnt}, {hex(MD_LEN)}, URZ ;")
     if pack12:
         pair_bytes_blk      = (block_size // 4) * 3 * 4           # 768 bytes
         half_step_bytes_blk = pair_cnt * pair_bytes_blk
         step_bytes_blk      = 2 * half_step_bytes_blk
-        emit(f"    [B------:R-:W-:-:S04] UIMAD {uTmpTmp0}, {uTmpTmp1}, {hex(step_bytes_blk)}, UR63 ;")
+        emit(f"    [B------:R-:W-:-:S04] UIMAD {uTmpTmp0}, {uTmpTmp1}, {hex(step_bytes_blk)}, URZ ;")
     else:
         step_bytes_blk      = group_size * 256 * 2
         half_step_bytes_blk = half_group * 256 * 2
-        emit(f"    [B------:R-:W-:-:S04] UIMAD {uTmpTmp0}, {uTmpTmp1}, {hex(step_bytes_blk)}, UR63 ;")
+        emit(f"    [B------:R-:W-:-:S04] UIMAD {uTmpTmp0}, {uTmpTmp1}, {hex(step_bytes_blk)}, URZ ;")
     emit(f"    [B------:R-:W-:Y:S01] UIMAD.WIDE {DPTableBaseB}, {uKangCnt}, 0x4, {DPTableBase} ;")
     emit(f"    [B------:R-:W-:Y:S02] UIMAD.WIDE {JumpsListBase}, {uBlockID}, {uTmpTmp0}, {JumpsListBase} ;")
 
     # ---- Copy 96 KB Jumps12 into LDS ----
     emit(f"    [B------:R-:W-:Y:S01] MOV {TmpA}, 0xb ;")
     emit(f"    [B------:R-:W-:Y:S01] IMAD {xOfs}, {tThr}, 0x20, RZ ;")
-    emit(f"    [B------:R-:W-:Y:S02] IMAD {dOfs}, {tThr}, 0x2, RZ ;")
+    emit(f"    [B------:R-:W-:-:S03] IMAD {dOfs}, {tThr}, 0x2, RZ ;")
     emit(".label_lds_loop:")
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P0, PT, {TmpA}, 0x0, PT ;")
     emit(f"    [B------:R4:W0:Y:S02] LDG.E.NA.EFL2.256.STRONG.GPU {V_xB[4]}, {V_xB[0]}, [{xOfs}.U32+{j12Base}], 0xff ;")
@@ -301,7 +300,7 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     emit(f"    [B----4-:R-:W-:Y:S02] IADD3 {xOfs}, PT, PT, {xOfs}, 0x2000, RZ ;")
     emit(f"    [B0-----:R5:W-:Y:S02] STS.128 [{dOfs}.X16], {V_xB[0]} ;")
     emit(f"    [B------:R5:W-:Y:S02] STS.128 [{dOfs}.X16+0x10], {V_xB[4]} ;")
-    emit(f"    [B-----5:R-:W-:Y:S02] IADD3 {dOfs}, PT, PT, {dOfs}, 0x200, RZ ;")
+    emit(f"    [B-----5:R-:W-:-:S03] IADD3 {dOfs}, PT, PT, {dOfs}, 0x200, RZ ;")
     emit(f"    [B------:R-:W-:-:S01] @!P0 BRA.U .label_lds_loop ;")
 
     if pack12:
@@ -345,10 +344,10 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
 
     emit(".after_prolog:")
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uPrologFlag}, 0x0 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uLastPntInd}, UPT, UPT, -{IterCnt}, {hex(MD_LEN)}, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uLastPntInd}, UPT, UPT, -{IterCnt}, {hex(MD_LEN)}, URZ ;")
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uItLoopInd}, 0x0 ;")
-    emit(f"    [B------:R-:W-:-:S05] UIMAD {IterCnt}, {IterCnt}, 0x2, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {IterCnt}, UPT, UPT, {IterCnt}, -0x1, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S05] UIMAD {IterCnt}, {IterCnt}, 0x2, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {IterCnt}, UPT, UPT, {IterCnt}, -0x1, URZ ;")
 
     # ======================== MAIN ITERATION LOOP ========================
     emit(".iter_loop_beg:")
@@ -503,7 +502,7 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     lines.extend("    " + l for l in gen_single_mulmod_v4(last_cp_l, last_p_l, V_lamA, Rt1, "ctil_last", cold, post_plop_lines=cti_last_plop))
 
     emit(".cti_done:")
-    emit(f"    [B------:R-:W-:-:S13] UISETP.NE.AND UP0, UPT, {uPrologFlag}, UR63, UPT ;")
+    emit(f"    [B------:R-:W-:-:S13] UISETP.NE.AND UP0, UPT, {uPrologFlag}, URZ, UPT ;")
     emit(f"    [B------:R-:W-:Y:S01] BRA.U UP0, .Send_ToInv_prolog ;")
 
     # ================ 2+3. ZERO-BUBBLE FUSED 2-WAY Recv_Inv || Send_ToInv (MAX_WARPS = 4096) ================
@@ -597,10 +596,10 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     emit(".Send_ToInv_tail:")
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P1, PT, {Rt1[0]}, RZ, PT ;")
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P5, PT, {jmpA}, RZ, PT ;")
-    emit(f"    [B------:R-:W-:Y:S01] ULOP3.LUT UP1, {uScratch}, {uItLoopInd}, 0x1, UR63, 0xc0, !UPT ;")
-    emit(f"    [B------:R-:W-:Y:S01] UISETP.GE.AND UP4, UPT, {uLastPntInd}, UR63, UPT ;")
+    emit(f"    [B------:R-:W-:Y:S01] ULOP3.LUT UP1, {uScratch}, {uItLoopInd}, 0x1, URZ, 0xc0, !UPT ;")
+    emit(f"    [B------:R-:W-:Y:S01] UISETP.GE.AND UP4, UPT, {uLastPntInd}, URZ, UPT ;")
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uCPrev4Ofs}, {uCDeltaH0} ;")
-    emit(f"    [B------:R-:W-:Y:S01] UIMAD {uKangGrInd}, {uThrCnt}, {hex(half_group - 1)}, UR63 ;")
+    emit(f"    [B------:R-:W-:Y:S01] UIMAD {uKangGrInd}, {uThrCnt}, {hex(half_group - 1)}, URZ ;")
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uGrLoopCnt}, {hex(pair_cnt - 1)} ;")
     if pack12:
         emit(f"    [B------:R-:W-:Y:S01] UMOV {uGrInd}, {hex((pair_cnt - 1) * pair_bytes_blk)} ;")
@@ -614,8 +613,8 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     emit(f"    [B------:R-:W-:Y:S01] @UP1 UMOV {uCPrev4Ofs}, {uCDeltaH1} ;")
     emit(f"    [B------:R-:W-:Y:S01] @UP1 UMOV {uMaskA}, {hex(1 << (group_size - 1))} ;")
     emit(f"    [B------:R-:W-:Y:S01] @UP1 UIMAD {uKangGrInd}, {uThrCnt}, {hex(half_group)}, {uKangGrInd} ;")
-    emit(f"    [B------:R-:W-:-:S04] @UP4 UIMAD {uTmpTmp0}, {uLastPntInd}, {uPartStrideDbl}, UR63 ;")
-    emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uCPrev3Ofs}, UPT, UPT, {uCPrev4Ofs}, {uGrStride}, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S04] @UP4 UIMAD {uTmpTmp0}, {uLastPntInd}, {uPartStrideDbl}, URZ ;")
+    emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uCPrev3Ofs}, UPT, UPT, {uCPrev4Ofs}, {uGrStride}, URZ ;")
     if group_size == 28:
         # Pair p=6 (X[12..13] / X[26..27]): BOTH are in L2 -> overlap L2 fetch BEFORE MEMBAR.ALL.GPU!
         emit(f"    [B----4-:R-:W-:-:S05] IADD3 {dOfs}, PT, PT, {xOfs}, -{uGrStride}, RZ ;")
@@ -626,9 +625,9 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     else:
         lines.extend("    " + s for s in copy16_interleaved(V_xA, SaveRegs[11*8:12*8], V_xB, SaveRegs[10*8:11*8], guard="@P6", tail_stall=1))
         if fast_loop:
-            emit(f"    [B------:R-:W-:Y:S01] UISETP.NE.AND UP0, UPT, {uGrLoopCnt}, UR63, UPT ;")
+            emit(f"    [B------:R-:W-:Y:S01] UISETP.NE.AND UP0, UPT, {uGrLoopCnt}, URZ, UPT ;")
             emit(f"    [B------:R-:W-:Y:S01] UISETP.GT.AND UP3, UPT, {uGrLoopCnt}, 0x1, UPT ;")
-            emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskB}, UR63, 0x1, {uMaskA} ;")
+            emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskB}, URZ, 0x1, {uMaskA} ;")
         emit(f"    [B-----5:R-:W-:-:S06] MEMBAR.ALL.GPU ;")
         emit(f"    [B------:R5:W-:Y:S02] @P5 STG.E.EL.STRONG.GPU [{V_yA[0]}.U32+{InvBase}+{hex(OFF_QUEUE)}], {V_yA[3]} ;")
         emit(f"    [B----4-:R-:W-:-:S05] IADD3 {dOfs}, PT, PT, {xOfs}, -{uGrStride}, RZ ;")
@@ -651,11 +650,11 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     # **OH!! MY!! GOD!! THAT IS SO CLEAN!!**
     emit(".np_pair_loop:")
     if not fast_loop:
-        emit(f"    [B------:R-:W-:Y:S01] UISETP.NE.AND UP0, UPT, {uGrLoopCnt}, UR63, UPT ;") # UP0 = (p > 0)
+        emit(f"    [B------:R-:W-:Y:S01] UISETP.NE.AND UP0, UPT, {uGrLoopCnt}, URZ, UPT ;") # UP0 = (p > 0)
         emit(f"    [B------:R-:W-:Y:S01] UISETP.GT.AND UP3, UPT, {uGrLoopCnt}, 0x1, UPT ;")  # UP3 = (p > 1)
         if group_size == 28:
             emit(f"    [B------:R-:W-:Y:S01] UISETP.LT.AND UP5, UPT, {uGrLoopCnt}, 0x6, !UP1 ;") # UP5 = Half0 & (p < 6) (UP4 = cold LastPnts!)
-        emit(f"    [B------:R-:W-:-:S11] USHF.R.U32.HI {uMaskB}, UR63, 0x1, {uMaskA} ;")
+        emit(f"    [B------:R-:W-:-:S11] USHF.R.U32.HI {uMaskB}, URZ, 0x1, {uMaskA} ;")
 
     # 1. Step A1 (p > 0)
     emit(f"    [B------:R-:W-:Y:S01] BRA.U !UP0, .np_last_fa1 ;")
@@ -736,9 +735,9 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
         ".sk_fb_pfx:",
     ]
     fb_plop = [
-        f"[B------:R-:W-:Y:S01] UIMAD {uCallB0}, {uGrLoopCnt}, 0x110, UR63 ;",
+        f"[B------:R-:W-:Y:S01] UIMAD {uCallB0}, {uGrLoopCnt}, 0x110, URZ ;",
         f"[B----4-:R-:W-:-:S05] IADD3 {dOfs}, PT, PT, {xOfs}, -{uGrStride}, RZ ;",
-        f"[B------:R-:W-:-:S06] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.after_sx_ab, .SaveX_AB), UR63 ;",
+        f"[B------:R-:W-:-:S06] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.after_sx_ab, .SaveX_AB), URZ ;",
     ]
     lines.extend("    " + s for s in gen_2way_mulmod(
         V_a, V_yB, V_lamB, Rt1, V_yA, V_b, V_lamA, Rt2, "np_fb", cold,
@@ -812,7 +811,7 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
 
     cold.extend([
         ".cold_lpx:",
-        f"    [B----4-:R-:W-:-:S05] IADD3 {dOfs}, PT, PT, {xOfs}, -{uGrStride}, RZ ;",
+        f"    [B----45:R-:W-:-:S05] IADD3 {dOfs}, PT, PT, {xOfs}, -{uGrStride}, RZ ;",
         f"    [B------:R-:W-:Y:S01] IADD3 {Rt1[2]}, PT, PT, {xOfs}, {uTmpTmp0}, RZ ;",
         f"    [B------:R-:W-:-:S05] IADD3 {Rt1[3]}, PT, PT, {dOfs}, {uTmpTmp0}, RZ ;",
         f"    [B------:R5:W-:Y:S01] STG.E.NA.EFL2.256.STRONG.GPU [{Rt1[2]}.U32+{LastPntsBase}], {V_yA[0]}, {V_yA[4]}, 0xff ;",
@@ -848,7 +847,7 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     lines.extend("    " + s for s in sch_sub_fc)
     emit(f"    [B------:R-:W-:Y:S01] MOV {idxXA}, 0xff000000 ;")
     emit(f"    [B------:R-:W-:Y:S01] MOV {idxXB}, 0xff000000 ;")
-    emit(f"    [B------:R-:W-:-:S10] UIADD3 {uGrLoopCnt}, UPT, UPT, {uGrLoopCnt}, -0x1, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S10] UIADD3 {uGrLoopCnt}, UPT, UPT, {uGrLoopCnt}, -0x1, URZ ;")
 
     fc_r7 = [
         f"[B----4-:R-:W-:-:S04] IADD3 {xOfs}, PT, PT, {xOfs}, -{uTwoGrStride}, RZ ;",
@@ -879,8 +878,8 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     emit(f"    [B------:R-:W-:Y:S01] LOP3.LUT P4, RZ, {LS}, {uMaskB}, RZ, 0xc0, !PT ;")
     emit(f"    [B------:R-:W-:Y:S01] LOP3.LUT P2, RZ, {V_yA[0]}, 0x1, RZ, 0xc0, !PT ;")
     emit(f"    [B------:R-:W-:Y:S01] LOP3.LUT P5, RZ, {V_yB[0]}, 0x1, RZ, 0xc0, !PT ;")
-    emit(f"    [B------:R-:W-:Y:S01] UISETP.GE.AND {'UP2' if fast_loop else 'UP0'}, UPT, {uGrLoopCnt}, UR63, UPT ;")
-    emit(f"    [B------:R-:W-:Y:S01] UIMAD {uCallB0}, {uGrLoopCnt}, 0x110, UR63 ;")
+    emit(f"    [B------:R-:W-:Y:S01] UISETP.GE.AND {'UP2' if fast_loop else 'UP0'}, UPT, {uGrLoopCnt}, URZ, UPT ;")
+    emit(f"    [B------:R-:W-:Y:S01] UIMAD {uCallB0}, {uGrLoopCnt}, 0x110, URZ ;")
     if u32_coal:
         # Coalesced 128-byte 32-bit JumpsList: offset = uGrInd + tid * 4 (1 single IADD3/SHF!)
         emit(f"    [B------:R-:W-:-:S04] SHF.L.U32 {TmpA}, {TmpA}, 0x2, RZ ;")
@@ -912,20 +911,20 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P2, PT, {idxXA}, {Rt1[0]}, PT ;")
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P3, PT, {idxXB}, {Rt1[1]}, PT ;")
     emit(f"    [B------:R-:W-:Y:S01] @P4 LOP3.LUT {LS}, {LS}, {uMaskB}, RZ, 0x30, !PT ;")
-    emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uKangGrInd}, UPT, UPT, {uKangGrInd}, -{uTwoThrCnt}, UR63 ;")
+    emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uKangGrInd}, UPT, UPT, {uKangGrInd}, -{uTwoThrCnt}, URZ ;")
 
     if u32_coal:
         # Pack (jmpB | (jmpA << 16)) -> 1x coalesced 128-byte STG.E.NA!
         # Guard latencies verified: ISETP P2 -> @P2 LOP3 = 1+1+1+1+1+7+1 = 13 cy >= 13!
         # LOP3 Rt1[5] -> STG = 1+3+1+1 = 6 cy >= 5!
         emit(f"    [B------:R-:W-:Y:S01] SHF.L.U32 {Rt1[5]}, {jmpA}, 0x10, RZ ;")
-        emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uGrInd}, UPT, UPT, {uGrInd}, -{hex(4*256)}, UR63 ;")
-        emit(f"    [B------:R-:W-:-:S07] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.np_pair_loop, .LoadX_AB), UR63 ;")
+        emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uGrInd}, UPT, UPT, {uGrInd}, -{hex(4*256)}, URZ ;")
+        emit(f"    [B------:R-:W-:-:S07] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.np_pair_loop, .LoadX_AB), URZ ;")
         emit(f"    [B------:R-:W-:Y:S01] LOP3.LUT {Rt1[5]}, {Rt1[5]}, {jmpB}, RZ, 0xfc, !PT ;")
         if use_ef_stg:
             emit(f"    [B------:R-:W-:Y:S01] IADD3 {Rt1[6]}, P1, PT, {TmpA}, UR42, RZ ;")
         emit(f"    [B------:R-:W-:-:S03] @P2 LOP3.LUT {LS}, {LS}, {uMaskA}, RZ, 0xfc, !PT ;")
-        emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskA}, UR63, 0x2, {uMaskA} ;")
+        emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskA}, URZ, 0x2, {uMaskA} ;")
         emit(f"    [B------:R-:W-:Y:S01] @P3 LOP3.LUT {LS}, {LS}, {uMaskB}, RZ, 0xfc, !PT ;")
         if use_ef_stg:
             emit(f"    [B------:R-:W-:-:S05] IADD3.X {Rt1[7]}, PT, PT, RZ, UR43, RZ, P1, !PT ;")
@@ -939,19 +938,19 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
         else:
             emit(f"    [B------:R4:W-:Y:S01] STG.E.NA.U16.STRONG.GPU [{TmpA}.U32+{JumpsListBase}], {jmpA} ;")
             emit(f"    [B------:R4:W-:Y:S01] STG.E.NA.U16.STRONG.GPU [{Rt1[7]}.U32+{JumpsListBase}], {jmpB} ;")
-        emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uGrInd}, UPT, UPT, {uGrInd}, -{hex(2*2*256)}, UR63 ;")
+        emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uGrInd}, UPT, UPT, {uGrInd}, -{hex(2*2*256)}, URZ ;")
         if fast_loop:
-            emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.np_pair_loop, .LoadX_AB), UR63 ;")
-            emit(f"    [B------:R-:W-:Y:S01] UISETP.NE.AND UP0, UPT, {uGrLoopCnt}, UR63, UPT ;")
+            emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.np_pair_loop, .LoadX_AB), URZ ;")
+            emit(f"    [B------:R-:W-:Y:S01] UISETP.NE.AND UP0, UPT, {uGrLoopCnt}, URZ, UPT ;")
             emit(f"    [B------:R-:W-:-:S05] UISETP.GT.AND UP3, UPT, {uGrLoopCnt}, 0x1, UPT ;")
             emit(f"    [B------:R-:W-:-:S03] @P2 LOP3.LUT {LS}, {LS}, {uMaskA}, RZ, 0xfc, !PT ;")
-            emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskA}, UR63, 0x2, {uMaskA} ;")
+            emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskA}, URZ, 0x2, {uMaskA} ;")
             emit(f"    [B------:R-:W-:-:S03] @P3 LOP3.LUT {LS}, {LS}, {uMaskB}, RZ, 0xfc, !PT ;")
-            emit(f"    [B------:R-:W-:Y:S02] USHF.R.U32.HI {uMaskB}, UR63, 0x1, {uMaskA} ;")
+            emit(f"    [B------:R-:W-:Y:S02] USHF.R.U32.HI {uMaskB}, URZ, 0x1, {uMaskA} ;")
         else:
-            emit(f"    [B------:R-:W-:-:S07] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.np_pair_loop, .LoadX_AB), UR63 ;")
+            emit(f"    [B------:R-:W-:-:S07] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.np_pair_loop, .LoadX_AB), URZ ;")
             emit(f"    [B------:R-:W-:-:S03] @P2 LOP3.LUT {LS}, {LS}, {uMaskA}, RZ, 0xfc, !PT ;")
-            emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskA}, UR63, 0x2, {uMaskA} ;")
+            emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskA}, URZ, 0x2, {uMaskA} ;")
             emit(f"    [B------:R-:W-:Y:S02] @P3 LOP3.LUT {LS}, {LS}, {uMaskB}, RZ, 0xfc, !PT ;")
     else:
         # Zero-bubble pipelined pack12: hide SHFL.DOWN (W3) behind LS/UIADD3/addr/shift ops!
@@ -964,10 +963,10 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
         emit(f"    [B------:R-:W-:Y:S01] IADD3 {Rt1[6]}, PT, PT, -{Rt1[7]}, 0x18, RZ ;")
         emit(f"    [B------:R-:W-:Y:S01] ISETP.NE.AND P0, PT, {Rt1[7]}, 0x18, PT ;")
         emit(f"    [B------:R-:W-:Y:S01] SHF.R.U32.HI {Rt1[5]}, RZ, {Rt1[7]}, {Rt1[5]} ;")
-        emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uGrInd}, UPT, UPT, {uGrInd}, -{hex(pair_bytes_blk)}, UR63 ;")
-        emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.np_pair_loop, .LoadX_AB), UR63 ;")
+        emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uGrInd}, UPT, UPT, {uGrInd}, -{hex(pair_bytes_blk)}, URZ ;")
+        emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.np_pair_loop, .LoadX_AB), URZ ;")
         emit(f"    [B------:R-:W-:Y:S01] @P2 LOP3.LUT {LS}, {LS}, {uMaskA}, RZ, 0xfc, !PT ;")
-        emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskA}, UR63, 0x2, {uMaskA} ;")
+        emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskA}, URZ, 0x2, {uMaskA} ;")
         emit(f"    [B------:R-:W-:Y:S01] @P3 LOP3.LUT {LS}, {LS}, {uMaskB}, RZ, 0xfc, !PT ;")
         emit(f"    [B---3--:R-:W-:-:S04] SHF.L.U32 {Rt1[3]}, {Rt1[3]}, {Rt1[6]}, RZ ;")
         emit(f"    [B------:R-:W-:-:S05] LOP3.LUT {Rt1[5]}, {Rt1[5]}, {Rt1[3]}, RZ, 0xfc, !PT ;")
@@ -1007,14 +1006,14 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
 
     emit(".np_done:")
     emit(f"    [B------:R-:W-:Y:S01] UISETP.LT.AND UP0, UPT, {uItLoopInd}, {IterCnt}, UPT ;")
-    emit(f"    [B------:R-:W-:Y:S01] ULOP3.LUT UP1, {uScratch}, {uItLoopInd}, 0x1, UR63, 0xc0, !UPT ;")
+    emit(f"    [B------:R-:W-:Y:S01] ULOP3.LUT UP1, {uScratch}, {uItLoopInd}, 0x1, URZ, 0xc0, !UPT ;")
     emit(f"    [B------:R-:W-:Y:S01] UIMAD.WIDE {JumpsListBase}, {uOne}, {hex(half_step_bytes_blk)}, {JumpsListBase} ;")
-    emit(f"    [B------:R-:W-:-:S08] UIADD3 {uItLoopInd}, UPT, UPT, {uItLoopInd}, 0x1, UR63 ;")
-    emit(f"    [B----45:R-:W-:Y:S01] @UP1 UIADD3 {uLastPntInd}, UPT, UPT, {uLastPntInd}, 0x1, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S08] UIADD3 {uItLoopInd}, UPT, UPT, {uItLoopInd}, 0x1, URZ ;")
+    emit(f"    [B----45:R-:W-:Y:S01] @UP1 UIADD3 {uLastPntInd}, UPT, UPT, {uLastPntInd}, 0x1, URZ ;")
     emit(f"    [B------:R-:W-:Y:S01] BRA.U UP0, .iter_loop_beg ;")
 
     # ---- Producer epilogue ----
-    emit(f"    [B------:R-:W-:-:S05] SGXT.U32 {jmpA}, {gID}, 0x5 ;")
+    emit(f"    [B------:R-:W-:-:S06] SGXT.U32 {jmpA}, {gID}, 0x5 ;")
     emit(f"    [B------:R-:W-:-:S13] ISETP.EQ.AND P0, PT, {jmpA}, RZ, PT ;")
     emit(f"    [B------:R-:W-:-:S05] MOV {TmpA}, 0x1 ;")
     emit(f"    [B------:R4:W-:Y:S02] @P0 REDG.E.ADD.EL.STRONG.GPU [RZ.U32+{InvBase}+0x100], {TmpA} ;")
@@ -1036,7 +1035,7 @@ def build_w8_save_kernel_a(group_size=24, pack12=False, use_ef_stg=False,
     for k in range(8):
         emit(f"    [B------:R-:W0:Y:S0{'2' if k==7 else '1'}] SHFL.BFLY PT, {EightSaveB[k]}, {V_xB[k]}, 0x2, 0x1f ;")
     lines.extend("    " + s for s in gen_single_mulmod_v4(EightSaveB, V_xB, V_lamB, Rt1, "ptx2", cold, first_wait="B0-----"))
-    emit(f"    [B------:R-:W-:-:S05] SGXT.U32 {jmpA}, {gID}, 0x5 ;")
+    emit(f"    [B------:R-:W-:-:S06] SGXT.U32 {jmpA}, {gID}, 0x5 ;")
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P5, PT, {jmpA}, RZ, PT ;")
     emit(f"    [B------:R-:W-:-:S05] MOV {TmpA}, 0x1 ;")
     for k in range(8):

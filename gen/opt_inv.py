@@ -294,24 +294,27 @@ def emit_opt_divstep_loop(lbl_start, lbl_done):
         f"{lbl_start}:",
         f"    [B------:R-:W-:Y:S01] @P0 IMAD {_val}, {mulA}.reuse, {_modp}, {_val} ;",       # t=0 -> _val@5
         f"    [B------:R-:W-:Y:S01] @P0 IMAD {vu}, {mulA}.reuse, {uu}, {vu} ;",              # t=1 -> vu@6
-        f"    [B------:R-:W-:Y:S03] @P0 IMAD {vv}, {mulA}, {uv}, {vv} ;",                    # t=2 -> vv@7
+        f"    [B------:R-:W-:-:S03] @P0 IMAD {vv}, {mulA}, {uv}, {vv} ;",                    # t=2 -> vv@7
         f"    [B------:R-:W-:Y:S01] @P0 IADD3 {tempB}, PT, PT, -{_val}, RZ, RZ ;",           # t=5 -> tempB@9
-        f"    [B------:R-:W-:Y:S03] @P0 IMAD {_modp}, {mulA}, {_val}, -{_modp} ;",           # t=6 -> _modp@11
-        f"    [B------:R-:W-:Y:S04] @P0 LOP3.LUT {tempA}, {_val}, {tempB}, RZ, 0xc0, !PT ;", # t=9 -> tempA@13
-        f"    [B------:R-:W-:Y:S01] @P0 I2FP.F32.U32 {tempA}, {tempA} ;",                    # t=13 -> tempA@17
+        f"    [B------:R-:W-:-:S03] @P0 IMAD {_modp}, {mulA}, {_val}, -{_modp} ;",           # t=6 -> _modp@11
+        f"    [B------:R-:W-:-:S04] @P0 LOP3.LUT {tempA}, {_val}, {tempB}, RZ, 0xc0, !PT ;", # t=9 -> tempA@13
+        f"    [B------:R-:W-:Y:S01] @P0 I2FP.F32.U32 {tempA}, {tempA} ;",                    # t=13 -> tempA@18
         f"    [B------:R-:W-:Y:S01] @P0 IMAD {uu}, {mulA}.reuse, {vu}, -{uu} ;",             # t=14 -> uu@19
-        f"    [B------:R-:W-:Y:S03] @P0 IMAD {uv}, {mulA}, {vv}, -{uv} ;",                   # t=15 -> uv@20
-        f"    [B------:R-:W-:Y:S05] @P0 LEA.HI {zeros}, {tempA}, 0xffffff81, RZ, 0x9 ;",     # t=17 -> zeros@22
-        f"    [B------:R-:W-:Y:S05] @P0 VIMNMX.U32 {zeros}, {zeros}, {bc}, PT ;",            # t=22 -> zeros@27
-        f"    [B------:R-:W-:Y:S01] @P0 IADD3 {bc}, PT, PT, {bc}, -{zeros}, RZ ;",           # t=27 -> bc@31
-        f"    [B------:R-:W-:Y:S01] @P0 SHF.L.U32 {uu}, {uu}, {zeros}.reuse, RZ ;",          # t=28 -> uu@32
-        f"    [B------:R-:W-:Y:S01] @P0 SHF.L.U32 {uv}, {uv}, {zeros}.reuse, RZ ;",          # t=29 -> uv@33
-        f"    [B------:R-:W-:Y:S01] @P0 SHF.R.S32.HI {_val}, RZ, {zeros}, {_val} ;",         # t=30 -> _val@34
-        f"    [B------:R-:W-:Y:S03] ISETP.GT.AND P0, PT, {bc}, RZ, P0 ;",                    # t=31 -> P0@44!
-        f"    [B------:R-:W-:Y:S04] LOP3.LUT {tvars[0]}, {_val}, {two}, {_modp}, 0x48, !PT ;", # t=34 -> tvars@38!
-        f"    [B------:R-:W-:Y:S05] IADD3 {mulA}, PT, PT, {tvars[0]}, -0x1, RZ ;",           # t=38 -> mulA@43!
-        f"    [B------:R-:W-:Y:S01] BRA.CONV !P0, ~URZ, {lbl_done} ;",                       # t=42 (11 cy after ISETP!)
-        f"    [B------:R-:W-:Y:S01] BRA {lbl_start} ;",                                      # t=43 (13 cy -> next @P0 @44!)
+        f"    [B------:R-:W-:-:S03] @P0 IMAD {uv}, {mulA}, {vv}, -{uv} ;",                   # t=15 -> uv@20
+        f"    [B------:R-:W-:-:S05] @P0 LEA.HI {zeros}, {tempA}, 0xffffff81, RZ, 0x9 ;",     # t=18 -> zeros@23
+        # Unpredicated VIMNMX + hoisted ISETP.LT.U32 (zeros < bc <=> bc - zeros > 0):
+        # Invariant: !P0 lanes always have bc==0 -> min_u32(zeros, 0)==0 -> IADD3/SHFs are exact no-ops!
+        # Hoists ISETP P0 five cycles earlier (46 -> 43 cy/divstep!) with 0 cubit A113 DEP_VERIFY findings!
+        f"    [B------:R-:W-:-:S05] VIMNMX.U32 {zeros}, {zeros}, {bc}, PT ;",                # t=23 -> zeros@28
+        f"    [B------:R-:W-:Y:S01] ISETP.LT.U32.AND P0, PT, {zeros}, {bc}, P0 ;",           # t=28 (zeros=5cy) -> P0@41!
+        f"    [B------:R-:W-:Y:S01] IADD3 {bc}, PT, PT, {bc}, -{zeros}, RZ ;",               # t=29 (!P0: 0-0=0)
+        f"    [B------:R-:W-:Y:S01] SHF.R.S32.HI {_val}, RZ, {zeros}.reuse, {_val} ;",       # t=30 -> _val@34 (!P0: >>0)
+        f"    [B------:R-:W-:Y:S01] SHF.L.U32 {uu}, {uu}, {zeros}.reuse, RZ ;",              # t=31 (!P0: <<0)
+        f"    [B------:R-:W-:Y:S02] SHF.L.U32 {uv}, {uv}, {zeros}, RZ ;",                    # t=32 (!P0: <<0)
+        f"    [B------:R-:W-:-:S04] LOP3.LUT {tvars[0]}, {_val}, {two}, {_modp}, 0x48, !PT ;", # t=34 (_val=4cy) -> tvars@38!
+        f"    [B------:R-:W-:-:S03] IADD3 {mulA}, PT, PT, {tvars[0]}, -0x1, RZ ;",           # t=38 -> mulA@43, BRA@41 (13cy after ISETP!)
+        f"    [B------:R-:W-:Y:S01] BRA.CONV !P0, ~URZ, {lbl_done} ;",                       # t=41 (13 cy after ISETP!)
+        f"    [B------:R-:W-:Y:S01] BRA {lbl_start} ;",                                      # t=42 (next @P0 IMAD@43: mulA=5cy, P0=15cy!)
         f"{lbl_done}:",
     ]
     return sched
@@ -649,15 +652,15 @@ if __name__ == "__main__":
     .param u64 p_out offset=0x8
     .param u64 p_clk offset=0x10
     [B------:R-:W0:Y:S01] S2R R240, SR_TID.X ;
-    [B------:R-:W-:Y:S01] UMOV UR63, 0x0 ;
     [B------:R-:W0:Y:S01] LDCU.64 UR4, c[0x0][0x380] ;
     [B------:R-:W0:Y:S01] LDCU.64 UR6, c[0x0][0x388] ;
     [B------:R-:W0:Y:S01] LDCU.64 UR8, c[0x0][0x390] ;
     [B0-----:R-:W-:-:S05] IMAD R241, R240, 0x20, RZ ;
     [B------:R-:W0:Y:S02] LDG.E.NA.ELL2.256.STRONG.GPU R4, R0, [R241.U32+UR4], 0xff ;
-    [B0-----:R-:W-:-:S05] BAR.SYNC.DEFER_BLOCKING 0x0 ;
-    [B------:R-:W0:-:S05] CS2R.32 R242, SR_CLOCKLO ;
-    [B0-----:R-:W-:-:S01] MOV R244, 0x10 ;
+    [B0-----:R-:W-:-:S06] BAR.SYNC.DEFER_BLOCKING 0x0 ;
+    [B------:R-:W-:-:S06] MEMBAR.ALL.CTA ;
+    [B------:R-:W-:-:S06] CS2R.32 R242, SR_CLOCKLO ;
+    [B------:R-:W-:-:S01] MOV R244, 0x10 ;
 .loop_inv:
 """ + "\n".join(inv_lines) + """
     [B------:R-:W-:-:S05] IADD3 R244, PT, PT, R244, -0x1, RZ ;
@@ -672,8 +675,8 @@ if __name__ == "__main__":
     [B------:R-:W-:-:S05] @P0 MOV R7, R19 ;
     [B------:R-:W-:Y:S01] @P0 IADD3 R0, PT, PT, R0, 0x1, RZ ;
     [B------:R-:W-:Y:S01] BRA.CONV P0, ~URZ, .loop_inv ;
-    [B------:R-:W0:-:S05] CS2R.32 R243, SR_CLOCKLO ;
-    [B0-----:R-:W-:-:S05] IADD3 R245, PT, PT, R243, -R242, RZ ;
+    [B------:R-:W-:-:S06] CS2R.32 R243, SR_CLOCKLO ;
+    [B------:R-:W-:-:S05] IADD3 R245, PT, PT, R243, -R242, RZ ;
     [B------:R4:W-:Y:S02] STG.E.NA.ELL2.256.STRONG.GPU [R241.U32+UR6], R12, R16, 0xff ;
     [B------:R-:W-:-:S05] IMAD R246, R240, 0x4, RZ ;
     [B------:R4:W-:Y:S02] STG.E [R246.U32+UR8], R245 ;

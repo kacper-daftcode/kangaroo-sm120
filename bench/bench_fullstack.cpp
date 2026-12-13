@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <chrono>
 #include <vector>
 #include <algorithm>
 #include "cuda_runtime.h"
@@ -16,6 +17,7 @@
 #include "Ec.h"
 #include "GpuKang.h"
 #include "utils.h"
+#include "nvml_telemetry.h"
 
 static void checkCu(CUresult r, const char* msg) {
     if (r != CUDA_SUCCESS) {
@@ -282,11 +284,13 @@ int main(int argc, char** argv) {
     int kb_grid = (kb_blocks > 0) ? kb_blocks : (kb_blocks == 0 ? (int)Kparams.BlockCnt : (kb_mode == 0 ? (int)Kparams.BlockCnt : mpCnt * 2));
     int kc_grid = std::min(mpCnt, (int)Kparams.BlockCnt);
 
-    std::vector<float> tA_v, tB_v, tC_v, tABC_v, tE2E_v;
-    u64 pnt_cnt = (u64)KangCnt * (u64)step_cnt;
-    u32 total_dps = 0, total_loops = 0;
+    NvmlTelemetry nvml;
+    nvml.init(prop);
 
-    for (int it = 0; it < n_iters; it++) {
+    int warmup_ms = 500;
+    if (const char* env_w = getenv("BENCH_WARMUP_MS")) warmup_ms = atoi(env_w);
+
+    auto run_one_iter = [&](float& msA, float& msB, float& msC, float& msABC, float& msE2E) {
         checkCuda(cudaEventRecord(eMem0, streamA), "eMem0");
         checkCuda(cudaMemsetAsync(Kparams.DPs_out, 0, 4, streamA), "z dp");
         checkCuda(cudaMemsetAsync(Kparams.DPTable, 0, (u64)KangCnt * 4, streamA), "z dpt");
@@ -313,19 +317,44 @@ int main(int argc, char** argv) {
         checkCuda(cudaEventRecord(eC1, streamA), "eC1");
         checkCuda(cudaEventSynchronize(eC1), "sync eC1");
 
-        float msA=0, msB=0, msC=0, msABC=0, msE2E=0;
         cudaEventElapsedTime(&msA, eA0, eA1);
         cudaEventElapsedTime(&msB, eA1, eB1);
         cudaEventElapsedTime(&msC, eB1, eC1);
         cudaEventElapsedTime(&msABC, eA0, eC1);
         cudaEventElapsedTime(&msE2E, eMem0, eC1);
+    };
+
+    // Pre-timed warmup clearing RD3 #011 VRM ramp (175 us) and RD4 #013 PID undershoot (58-250 ms)
+    int warm_iters = 0;
+    double warm_elapsed_ms = 0.0;
+    if (warmup_ms > 0) {
+        auto w0 = std::chrono::steady_clock::now();
+        while (warm_iters == 0 || warm_elapsed_ms < (double)warmup_ms) {
+            float wA=0, wB=0, wC=0, wABC=0, wE2E=0;
+            run_one_iter(wA, wB, wC, wABC, wE2E);
+            warm_iters++;
+            warm_elapsed_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - w0).count();
+        }
+        printf("Warmup: %d full iter(s), %.1f ms elapsed (VRM ramp + PID undershoot cleared)\n",
+               warm_iters, warm_elapsed_ms);
+    }
+
+    std::vector<float> tA_v, tB_v, tC_v, tABC_v, tE2E_v;
+    u64 pnt_cnt = (u64)KangCnt * (u64)step_cnt;
+    u32 total_dps = 0, total_loops = 0;
+
+    nvml.start_sampling(20);
+    for (int it = 0; it < n_iters; it++) {
+        float msA=0, msB=0, msC=0, msABC=0, msE2E=0;
+        run_one_iter(msA, msB, msC, msABC, msE2E);
 
         u32 dp_cnt = 0, loop_cnt = 0;
         cudaMemcpy(&dp_cnt, Kparams.DPs_out, 4, cudaMemcpyDeviceToHost);
         cudaMemcpy(&loop_cnt, Kparams.LoopedKangs, 4, cudaMemcpyDeviceToHost);
         total_dps += dp_cnt; total_loops += loop_cnt;
 
-        if (it >= 3 || n_iters <= 3) {
+        if (warm_iters > 0 || it >= 3 || n_iters <= 3) {
             tA_v.push_back(msA); tB_v.push_back(msB); tC_v.push_back(msC);
             tABC_v.push_back(msABC); tE2E_v.push_back(msE2E);
         }
@@ -336,18 +365,21 @@ int main(int argc, char** argv) {
                    dp_cnt, loop_cnt);
         }
     }
+    nvml.stop_sampling();
 
-    auto med = [](std::vector<float>& v){ std::sort(v.begin(), v.end()); return v[v.size()/2]; };
+    auto med = [](std::vector<float> v){ std::sort(v.begin(), v.end()); return v[v.size()/2]; };
     float mA = med(tA_v), mB = med(tB_v), mC = med(tC_v), mABC = med(tABC_v), mE2E = med(tE2E_v);
     double gkABC = (double)pnt_cnt / (mABC * 1e6);
     double gkE2E = (double)pnt_cnt / (mE2E * 1e6);
     double gkA   = (double)pnt_cnt / (mA   * 1e6);
     double exp_dps = (double)pnt_cnt * n_iters / (double)(1ull << dp);
-    printf("\n=== MEDIAN (%zu steady iters) ===\n", tABC_v.size());
+    printf("\n=== MEDIAN (%zu steady iters, warmup=%d iters / %.0f ms) ===\n",
+           tABC_v.size(), warm_iters, warm_elapsed_ms);
     printf("A=%.3f ms (%.1f%%)  B=%.3f ms (%.2f%%)  C=%.3f ms  Memset=%.3f ms | ABC=%.3f ms  E2E=%.3f ms\n",
            mA, 100.0*mA/mE2E, mB, 100.0*mB/mE2E, mC, mE2E - mABC, mABC, mE2E);
-    printf("THROUGHPUT: Total(ABC)=%.3f | End2End=%.3f | A-only=%.3f GKeys/s | PerSM(%d)=%.2f MKeys/s | PerProdSM(%d)=%.2f MKeys/s\n",
-           gkABC, gkE2E, gkA, mpCnt, 1000.0*gkE2E/mpCnt, Kparams.BlockCnt, 1000.0*gkA/Kparams.BlockCnt);
+    printf("THROUGHPUT: Total(ABC)=%.3f | End2End=%.3f (%.1f MKeys/s) | A-only=%.3f GKeys/s | PerSM(%d)=%.2f MKeys/s | PerProdSM(%d)=%.2f MKeys/s\n",
+           gkABC, gkE2E, gkE2E * 1000.0, gkA, mpCnt, 1000.0*gkE2E/mpCnt, Kparams.BlockCnt, 1000.0*gkA/Kparams.BlockCnt);
+    nvml.print_summary(gkE2E, gkA);
     printf("STATS (%d iters): TotalDPs=%u (expected ~%.0f, ratio=%.3f) | TotalLooped=%u\n",
            n_iters, total_dps, exp_dps, total_dps / exp_dps, total_loops);
 

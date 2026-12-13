@@ -83,7 +83,6 @@ def build_w12_k1_inv(n_inv_sms=5, total_active_warps=42, max_warps=4096, wait_sl
     # ---- Prologue ----
     emit(f"    [B------:R-:W0:Y:S01] S2R {TmpS}, SR_TID.X ;")
     emit(f"    [B------:R-:W0:Y:S01] S2R {qOfs}, SR_CTAID.X ;")
-    emit(f"    [B------:R-:W-:Y:S01] UMOV UR63, 0x0 ;")
     emit(f"    [B------:R-:W0:Y:S01] LDCU.64 {CPolicy}, c[0x0][0x358] ;")
     emit(f"    [B------:R-:W0:Y:S01] LDCU.64 {InvBase}, c[0x0][0x3c0] ;")
     emit(f"    [B------:R-:W0:Y:S02] LDCU {uStopThr}, c[0x0][0x3d0] ;")
@@ -109,7 +108,7 @@ def build_w12_k1_inv(n_inv_sms=5, total_active_warps=42, max_warps=4096, wait_sl
     emit(".wait32_b0:")
     emit(f"    [B------:R-:W0:Y:S02] @P0 LDG.E.EL.STRONG.GPU {qVal}, [{qOfs}.U32+{InvBase}+{hex(OFF_QUEUE)}] ;")
     emit(f"    [B0-----:R-:W-:-:S05] SHF.R.U32.HI {TmpS}, RZ, 0xc, {qVal} ;")
-    emit(f"    [B------:R-:W-:-:S05] SGXT.U32 {cid0}, {qVal}, 0xc ;")
+    emit(f"    [B------:R-:W-:-:S06] SGXT.U32 {cid0}, {qVal}, 0xc ;")
     emit(f"    [B------:R-:W-:-:S13] ISETP.NE.AND P1, PT, {cid0}, RZ, PT ;")
     emit(f"    [B------:R-:W-:-:S13] ISETP.EQ.AND P1, PT, {TmpS}, {qEpoch}, P1 ;")
     emit(f"    [B------:R-:W-:-:S13] PLOP3.LUT P0, PT, P0, P1, PT, 0x20, 0x0 ;")

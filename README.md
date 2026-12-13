@@ -32,6 +32,24 @@ Counter-ordered interleaved 3-round A/B/C/D/E runs on thermally warmed silicon +
 | **Stage 10 Drop-in** (`kernel_sm120_stage10_5090.cubin`) | **`15.900 / 16.331`** | **`16.805 / 17.260`** | **`+22.05%`** | **`0`** |
 | **Track B v2** (`GS=28, inv=4`, 376-CTA `KernelB_turbo`) | **`16.511 / 16.860`** | **`17.450 / 17.819`** | **`+26.74%`** | **`0`** |
 
+### 2026-12-13 Refresh — `cubit` A113 (`7209e59`) & RD3–RD6 SM120 Silicon Law Audit (RTX PRO 6000, 400 W Cap)
+
+Paired 6-round counter-ordered `AB/BA` live-silicon measurements on RTX PRO 6000 Blackwell (`188` SMs, `400 W` workstation cap) after pre-timed thermal & VRM/PID warmup (`>= 500 ms` clearing the `175 µs` SM120 VRM ramp and `58–250 ms` cold-boost PID undershoot), comparing baseline `7241ca3` cubins vs refreshed `cubit` A113 + RD5/RD6 cubins:
+
+| Stack (RTX PRO 6000, 400 W cap, 6-rd AB/BA) | Baseline `7241ca3` (med / mean) | Refreshed `A113+RD6` (med / mean) | Delta (med / mean / Iso) | Steady SM / Power | EC / Legality |
+|---|---:|---:|---:|---:|---|
+| **Stage 10 Drop-in** (`GS=24, inv=7, step=1000`) | `16.767 / 16.778 GH/s` | **`16.793 / 16.802 GH/s`** (`16,802 MKeys/s`) | **`+0.149% / +0.146% / +0.295%`** | `1680 MHz / 387 W` (`10.003 MK/s/MHz`) | `4104/4104` EXACT, `0` findings |
+| **Full-Stack 2-Stream** (`GS=24, inv=6, 47w, step=2000`) | `16.650 / 16.646 GH/s` | **`16.655 / 16.662 GH/s`** (`16,662 MKeys/s`) | **`+0.030% / +0.096% / +0.329%`** | `1650 MHz / 400 W` (`10.100 MK/s/MHz`) | `4096/4096` EXACT, `0` findings |
+| **Track B v2** (`GS=28, inv=4, 376-CTA KB, step=2000`) | `16.491 / 16.495 GH/s` | **`16.492 / 16.488 GH/s`** (`16,488 MKeys/s`) | **`+0.009% / -0.045%` (`KernelB -0.05%`)** | `1606 MHz / 400 W` (`10.265 MK/s/MHz`) | `4096/4096` EXACT, `0` findings |
+| **Live `-dp 14` 74-bit ECDLP Solve** (`rckangaroo_5090_full`) | — | **`16,456–16,545 MKeys/s`** | `19.91M` DPs, known key recovered bit-exact | `400 W` steady | **`Err: 0`** |
+
+**Verified RD3–RD6 & `cubit` A113 (`7209e59`) upgrades included in this refresh:**
+- **43-cycle Hoisted-`ISETP` `opt_inv.py` Divstep Loop (`46 → 43 cy/divstep`, `42,262 SM cy/inv @ w=8`):** Unpredicated `VIMNMX.U32 zeros, zeros, bc, PT` preserves the exact `!P0 ⇒ bc == 0 ⇒ zeros == 0` invariant so `ISETP.LT.U32.AND P0, PT, zeros, bc, P0` hoists 5 cycles ahead of `IADD3 bc`, simultaneously accelerating `InvMod256` and eliminating every `IADD3 → ISETP` (`4 < 5`) and `ISETP → BRA.CONV` (`12 < 13`) `DEP_VERIFY` finding (`4096/4096` + `32/32` `w=1` adversarial exact).
+- **Zero-Finding `cubit` A113 Strict Legality Across All 7 Cubit-Assembled Cubins (`CUBIT_STRICT_VERIFY=1`):** Closed the latent hot-loop `IADD3 R26 → IADD3 R25` (`3 < 4`) RAW in `gen_stage10_5090.py`, the `LDCU UR3 → [B0] IMAD` (`1 < 2`) barrier-arm race in `sass/kernelB_base.sass`, all 10 `ISETP P3 → PLOP3` (`4 < 5`) fast-path cells in `KernelB_turbo`, all prologue/epilogue `MOV`/`SGXT` → `ISETP` cells, and the `.cold_lpx` `R5` WAR (`B----4- → B----45`). Result: `0` RAW, `0` `dep_cell`, `0` `dep_arm`, `0` `.reuse` rewrites, `0` `nvdisasm` OPEX errors across all 8 kernels.
+- **SM120 Single 64-bit-Pair URF Read Port (`#020`):** Replaced legacy Ada synthetic zero `UR63` (a real pair-31 register on SM120) with hardware `URZ` across all kernels, and co-allocated paired uniform operands (`UR36:UR37`, `UR44:UR45` in `KernelB_turbo` dropping `UIMAD.WIDE.U32` from `3 → 1` / `3 → 2` URF pair reads; `uTwoThrCnt:uKangGrInd` = `UR44:UR45` in `KernelA`'s hot `.np_pair_loop`).
+- **Standalone Harness RD5/RD6 Hygiene:** Upgraded `gen/{fused_blocks,twostream_blocks,power_diet}.py` prologues from `LDC.64` (`28c`) to `LDCU.64` (`10c`), added `MEMBAR.ALL.CTA` after `BAR.SYNC.DEFER_BLOCKING 0x0` before `CS2R.32` (`#017`) and removed spurious `:W0` on fixed-latency `CS2R.32`, and upgraded `bench/{bench_ab,bench_fullstack}.cpp` with pre-timed `>= 500 ms` VRM/PID warmup + PCI-matched NVML telemetry (`SM MHz`, `Power W`, `MKeys/s/MHz`).
+- **RD5/RD6 Hazard Audit Verdict:** `0` `R2UR`, `0` `ISETP.*.S64/U64`, `0` `LDCU.256`, and `0` `BAR.SYNC.DEFER_BLOCKING + CS2R` hazards in any production kernel.
+
 ---
 
 ## Quick Start

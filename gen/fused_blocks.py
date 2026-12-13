@@ -696,31 +696,23 @@ if __name__ == "__main__":
     .param ptr pc
     .param ptr po
     [B------:R-:W0:-:S02] LDCU.64 UR4, c[0x0][0x358] ;
-    [B------:R-:W0:-:S02] LDC.64 R2, c[0x0][0x380] ;
-    [B------:R-:W0:-:S02] LDC.64 R4, c[0x0][0x388] ;
-    [B------:R-:W0:-:S02] LDC.64 R70, c[0x0][0x390] ;
-    [B------:R-:W0:-:S02] LDC.64 R72, c[0x0][0x398] ;
+    [B------:R-:W0:-:S02] LDCU.64 UR6, c[0x0][0x380] ;
+    [B------:R-:W0:-:S02] LDCU.64 UR8, c[0x0][0x388] ;
+    [B------:R-:W0:-:S02] LDCU.64 UR10, c[0x0][0x390] ;
+    [B------:R-:W0:-:S02] LDCU.64 UR12, c[0x0][0x398] ;
     [B------:R-:W0:-:S02] S2R R6, SR_TID.X ;
     [B0-----:R-:W-:-:S05] IMAD.U32 R74, R6, 0x20, RZ ;
-    [B------:R-:W-:-:S04] IADD3 R2, P6, PT, R2, R74, RZ ;
-    [B------:R-:W-:-:S05] IADD3.X R3, PT, PT, R3, RZ, RZ, P6, !PT ;
-    [B------:R-:W-:-:S04] IADD3 R4, P6, PT, R4, R74, RZ ;
-    [B------:R-:W-:-:S05] IADD3.X R5, PT, PT, R5, RZ, RZ, P6, !PT ;
-    [B------:R-:W-:-:S04] IADD3 R70, P6, PT, R70, R74, RZ ;
-    [B------:R-:W-:-:S05] IADD3.X R71, PT, PT, R71, RZ, RZ, P6, !PT ;
-    [B------:R-:W-:-:S04] IADD3 R72, P6, PT, R72, R74, RZ ;
-    [B------:R-:W-:-:S05] IADD3.X R73, PT, PT, R73, RZ, RZ, P6, !PT ;
-    [B------:R-:W0:-:S02] LDG.E.128 R8, desc[UR4][R2.64] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R12, desc[UR4][R2.64+0x10] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R16, desc[UR4][R4.64] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R20, desc[UR4][R4.64+0x10] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R24, desc[UR4][R70.64] ;
-    [B------:R-:W0:-:S02] LDG.E.128 R28, desc[UR4][R70.64+0x10] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R8, [R74.U32+UR6] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R12, [R74.U32+UR6+0x10] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R16, [R74.U32+UR8] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R20, [R74.U32+UR8+0x10] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R24, [R74.U32+UR10] ;
+    [B------:R-:W0:-:S02] LDG.E.128 R28, [R74.U32+UR10+0x10] ;
     [B0-----:R-:W-:-:S02] MOV R67, 0x0 ;
 {pre}
 {body}
-    [B------:R0:W-:-:S02] STG.E.128 desc[UR4][R72.64], R32 ;
-    [B------:R0:W-:-:S02] STG.E.128 desc[UR4][R72.64+0x10], R36 ;
+    [B------:R0:W-:-:S02] STG.E.128 [R74.U32+UR12], R32 ;
+    [B------:R0:W-:-:S02] STG.E.128 [R74.U32+UR12+0x10], R36 ;
     [B0-----:R-:W-:-:S05] EXIT ;
 .endentry
 """

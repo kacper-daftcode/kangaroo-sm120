@@ -59,44 +59,45 @@ def build_turbo_kernel_b(group_size=24, kb_ctas=340, regcount=128, use_ef64=True
     assert "MOV R3, 0x5" in lines[24], lines[24]
     lines[24] = lines[24].replace("0x5", "0x3")
 
-    # GS constants + kb_ctas ALL-SM task loop (saving UR18 -> UR56!)
+    # GS constants + kb_ctas ALL-SM task loop (RD6 #020 aligned 64-bit URF pairs + hardware URZ!):
+    #   - UR36 (prod_blk) paired with UR37 (saved UR18 = blk_bytes) -> UIMAD.WIDE.U32 UR16, UR37, UR36, UR48 (3->2 URF pairs!)
+    #   - UR44 (task_id)  paired with UR45 (div_mul) + URZ addend   -> UIMAD.WIDE.U32 UR54, UR44, UR45, URZ  (3->1 URF pair!)
+    #   - UR46 (kb_ctas stride), UR47 (total_tasks = BlockCnt * half_gs)
     lines[38] = lines[38].replace("0x3000", hex(step_bytes))
     setup_l39 = [
         "    [B------:R-:W-:Y:S01] UMOV UR48, UR16 ;",
         "    [B------:R-:W-:Y:S01] UMOV UR49, UR17 ;",
-        "    [B------:R-:W-:Y:S01] UMOV UR56, UR18 ;",
-        f"    [B------:R-:W-:-:S05] UIMAD.U32 UR44, UR28, {hex(half_gs)}, UR63 ;",
-        "    [B------:R-:W-:Y:S01] UMOV UR45, UR36 ;",
+        "    [B------:R-:W-:Y:S01] UMOV UR37, UR18 ;",
+        f"    [B------:R-:W-:-:S05] UIMAD.U32 UR47, UR28, {hex(half_gs)}, URZ ;",
+        "    [B------:R-:W-:Y:S01] UMOV UR44, UR36 ;",
         (
             "    [B------:R-:W-:Y:S01] UMOV UR46, UR28 ;"
             if kb_ctas <= 0
             else f"    [B------:R-:W-:Y:S01] UMOV UR46, {hex(kb_ctas)} ;"
         ),
-        "    [B------:R-:W-:Y:S01] UMOV UR52, 0x0 ;",
-        "    [B------:R-:W-:Y:S01] UMOV UR53, 0x0 ;",
     ]
     if div_mul is not None:
-        setup_l39.append(f"    [B------:R-:W-:Y:S01] UMOV UR50, {hex(div_mul)} ;")
+        setup_l39.append(f"    [B------:R-:W-:Y:S01] UMOV UR45, {hex(div_mul)} ;")
     lines[39] = "\n".join(setup_l39)
     div_insns = (
         [
-            "    [B------:R-:W-:-:S06] UIMAD.WIDE.U32 UR54, UR45, UR50, UR52 ;",
-            f"    [B------:R-:W-:-:S06] USHF.R.U32.HI UR36, UR63, {hex(div_sh)}, UR55 ;",
+            "    [B------:R-:W-:-:S06] UIMAD.WIDE.U32 UR54, UR44, UR45, URZ ;",
+            f"    [B------:R-:W-:-:S06] USHF.R.U32.HI UR36, URZ, {hex(div_sh)}, UR55 ;",
         ]
         if div_mul is not None
         else [
-            f"    [B------:R-:W-:-:S06] USHF.R.U32.HI UR36, UR63, {hex(div_sh)}, UR45 ;",
+            f"    [B------:R-:W-:-:S06] USHF.R.U32.HI UR36, URZ, {hex(div_sh)}, UR44 ;",
         ]
     )
     lines[45] = "\n".join([
         ".main_loop_beg:",
-        "    [B------:R-:W-:-:S13] UISETP.GE.U32.AND UP0, UPT, UR45, UR44, UPT ;",
+        "    [B------:R-:W-:-:S13] UISETP.GE.U32.AND UP0, UPT, UR44, UR47, UPT ;",
         "    [B------:R-:W-:Y:S01] BRA.U UP0, .kb_exit ;",
     ] + div_insns + [
-        f"    [B------:R-:W-:-:S06] UIMAD.U32 UR54, UR36, {hex(half_gs)}, UR63 ;",
-        "    [B------:R-:W-:-:S06] UIADD3 UR19, UPT, UPT, UR45, -UR54, UR63 ;",
+        f"    [B------:R-:W-:-:S06] UIMAD.U32 UR54, UR36, {hex(half_gs)}, URZ ;",
+        "    [B------:R-:W-:-:S06] UIADD3 UR19, UPT, UPT, UR44, -UR54, URZ ;",
         "    [B------:R-:W-:-:S06] MOV R1, UR36 ;",
-        "    [B------:R-:W-:-:S06] UIMAD.WIDE.U32 UR16, UR56, UR36, UR48 ;",
+        "    [B------:R-:W-:-:S06] UIMAD.WIDE.U32 UR16, UR37, UR36, UR48 ;",
     ])
     lines[49] = lines[49].replace("0x78000", hex(lt_blk_bytes))
     lines[667] = lines[667].replace("0x78000", hex(lt_blk_bytes))
@@ -107,7 +108,7 @@ def build_turbo_kernel_b(group_size=24, kb_ctas=340, regcount=128, use_ef64=True
     lines[655] = "    [B------:R-:W-:Y:S01] NOP ;"
     lines[656] = "    [B------:R-:W-:Y:S01] BRA.U !UP0, .step_loop_beg ;"
     lines[670] = "    [B------:R-:W-:Y:S01] NOP ;"
-    lines[812] = "    [B------:R-:W-:-:S05] UIADD3 UR45, UPT, UPT, UR45, UR46, UR63 ;"
+    lines[812] = "    [B------:R-:W-:-:S05] UIADD3 UR44, UPT, UPT, UR44, UR46, URZ ;"
     lines[813] = "    [B------:R-:W-:Y:S01] BRA.U .main_loop_beg ;"
     lines[814] = ".kb_exit:"
 
@@ -187,22 +188,22 @@ def build_turbo_kernel_b(group_size=24, kb_ctas=340, regcount=128, use_ef64=True
             turbo_fp = turbo_fp[:-9] # clean slate for check_ops!
             turbo_fp += [
                 f"    [B------:R-:W-:Y:S01] LOP3.LUT.PAND P0, RZ, R71, 0x800, RZ, 0xc0, P5 ;",     # t=0  P0@5
-                f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P4, PT, {rvA0}, R52, P5 ;",           # t=1
-                f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P3, PT, {rvA1}, R52, P5 ;",           # t=2
-                f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P2, PT, {rvA2}, R52, P5 ;",           # t=3
-                f"    [B------:R-:W-:Y:S02] ISETP.EQ.U32.AND P1, PT, {rvA3}, R52, P5 ;",           # t=4 -> t=6 (P0=6,P4=5,P3=4)
-                f"    [B------:R-:W-:Y:S01] PLOP3.LUT P0, PT, P0, P4, P3, 0xfe, 0x0 ;",            # t=6 -> P0@10
-                f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P4, PT, {rvB0}, R60, P6 ;",           # t=7
-                f"    [B------:R-:W-:Y:S02] ISETP.EQ.U32.AND P3, PT, {rvB1}, R60, P6 ;",           # t=8 -> t=10 (P0=4,P2=7,P1=6)
-                f"    [B------:R-:W-:Y:S01] PLOP3.LUT P0, PT, P0, P2, P1, 0xfe, 0x0 ;",            # t=10 -> P0@14
-                f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P2, PT, {rvB2}, R60, P6 ;",           # t=11
-                f"    [B------:R-:W-:Y:S02] ISETP.EQ.U32.AND P1, PT, {rvB3}, R60, P6 ;",           # t=12 -> t=14 (P0=4,P4=7,P3=6)
-                f"    [B------:R-:W-:Y:S01] PLOP3.LUT P0, PT, P0, P4, P3, 0xfe, 0x0 ;",            # t=14 -> P0@18
-                f"    [B------:R-:W-:-:S03] LOP3.LUT.PAND P4, RZ, R72, 0x800, RZ, 0xc0, P6 ;",     # t=15 -> P4@20
-                f"    [B------:R-:W-:Y:S02] PLOP3.LUT P0, PT, P0, P2, P1, 0xfe, 0x0 ;",            # t=18 -> P0@22
-                f"    [B-----5:R-:W-:Y:S02] IADD3 R85, PT, PT, R85, {hex(step_bytes)}, RZ ;",      # t=20 -> t=22 (P0=4,P4=7)
-                f"    [B------:R-:W-:-:S13] PLOP3.LUT P0, PT, P0, P4, PT, 0xfc, 0x0 ;",            # t=22 -> P0@35 (S13!)
-                f"    [B------:R-:W-:Y:S01] BRA.DIV P0, ~URZ, {slow_lbl} ;",                       # t=35
+                f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P4, PT, {rvA0}, R52, P5 ;",           # t=1  P4@6
+                f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P3, PT, {rvA1}, R52, P5 ;",           # t=2  P3@7
+                f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P2, PT, {rvA2}, R52, P5 ;",           # t=3  P2@8
+                f"    [B------:R-:W-:-:S03] ISETP.EQ.U32.AND P1, PT, {rvA3}, R52, P5 ;",           # t=4 -> t=7 (P0=7,P4=6,P3=5!)
+                f"    [B------:R-:W-:Y:S01] PLOP3.LUT P0, PT, P0, P4, P3, 0xfe, 0x0 ;",            # t=7 -> P0@11
+                f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P4, PT, {rvB0}, R60, P6 ;",           # t=8
+                f"    [B------:R-:W-:Y:S02] ISETP.EQ.U32.AND P3, PT, {rvB1}, R60, P6 ;",           # t=9 -> t=11 (P0=4,P2=8,P1=7)
+                f"    [B------:R-:W-:Y:S01] PLOP3.LUT P0, PT, P0, P2, P1, 0xfe, 0x0 ;",            # t=11 -> P0@15
+                f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P2, PT, {rvB2}, R60, P6 ;",           # t=12
+                f"    [B------:R-:W-:Y:S02] ISETP.EQ.U32.AND P1, PT, {rvB3}, R60, P6 ;",           # t=13 -> t=15 (P0=4,P4=7,P3=6)
+                f"    [B------:R-:W-:Y:S01] PLOP3.LUT P0, PT, P0, P4, P3, 0xfe, 0x0 ;",            # t=15 -> P0@19
+                f"    [B------:R-:W-:-:S03] LOP3.LUT.PAND P4, RZ, R72, 0x800, RZ, 0xc0, P6 ;",     # t=16 -> P4@21
+                f"    [B------:R-:W-:Y:S02] PLOP3.LUT P0, PT, P0, P2, P1, 0xfe, 0x0 ;",            # t=19 -> P0@23
+                f"    [B-----5:R-:W-:Y:S02] IADD3 R85, PT, PT, R85, {hex(step_bytes)}, RZ ;",      # t=21 -> t=23 (P0=4,P4=7)
+                f"    [B------:R-:W-:-:S13] PLOP3.LUT P0, PT, P0, P4, PT, 0xfc, 0x0 ;",            # t=23 -> P0@36 (S13!)
+                f"    [B------:R-:W-:Y:S01] BRA.DIV P0, ~URZ, {slow_lbl} ;",                       # t=36
             ]
             out.extend(turbo_fp)
             i += 48

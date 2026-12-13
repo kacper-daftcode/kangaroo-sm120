@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <chrono>
 #include <vector>
 #include <algorithm>
 #include "cuda_runtime.h"
@@ -12,6 +13,7 @@
 #include "GpuKang.h"
 #include "CallCubin.h"
 #include "utils.h"
+#include "nvml_telemetry.h"
 
 cudaError_t cuSetGpuParams(TKparams Kparams, u64* _jmp2_table);
 void CallGpuKernelGen(TKparams Kparams);
@@ -33,6 +35,11 @@ int main(int argc, char** argv) {
     int do_verify = (argc > 3) ? atoi(argv[3]) : 1;
     int sm_inv_override = (argc > 4) ? atoi(argv[4]) : -1;
     int step_override = (argc > 5) ? atoi(argv[5]) : STEP_CNT;
+    // RD3 #011 (175 us SM120 VRM ramp) + RD4 #013 (58-250 ms cold-boost PID undershoot):
+    // pre-warm GPU with >= 1 full iteration and >= warmup_ms wall time before timing e0..e3.
+    int warmup_ms = 500;
+    if (const char* env_w = getenv("BENCH_WARMUP_MS")) warmup_ms = atoi(env_w);
+    if (argc > 6) warmup_ms = atoi(argv[6]);
     int range = 76;
     int dp = 18;
 
@@ -217,10 +224,10 @@ int main(int argc, char** argv) {
     cudaEvent_t e0, e1, e2, e3;
     cudaEventCreate(&e0); cudaEventCreate(&e1); cudaEventCreate(&e2); cudaEventCreate(&e3);
 
-    std::vector<float> tA_v, tB_v, tC_v, tTot_v;
-    u64 pnt_cnt = (u64)KangCnt * (u64)step_override;
+    NvmlTelemetry nvml;
+    nvml.init(prop);
 
-    for (int it = 0; it < n_iters; it++) {
+    auto run_one_iter = [&](float& msA, float& msB, float& msC, float& msTot) -> int {
         checkCuda(cudaMemset(Kparams.DPs_out, 0, 4), "z dp");
         checkCuda(cudaMemset(Kparams.DPTable, 0, (u64)KangCnt * 4), "z dpt");
         checkCuda(cudaMemset(Kparams.LoopedKangs, 0, 8), "z loop");
@@ -249,12 +256,40 @@ int main(int argc, char** argv) {
         cudaEventRecord(e3);
         checkCuda(cudaEventSynchronize(e3), "sync e3");
 
-        float msA = 0, msB = 0, msC = 0, msTot = 0;
         cudaEventElapsedTime(&msA, e0, e1);
         cudaEventElapsedTime(&msB, e1, e2);
         cudaEventElapsedTime(&msC, e2, e3);
         cudaEventElapsedTime(&msTot, e0, e3);
-        if (it >= 3 || n_iters <= 3) {
+        return 0;
+    };
+
+    // Pre-timed warmup clearing RD3 #011 VRM ramp (175 us) and RD4 #013 PID undershoot (58-250 ms)
+    int warm_iters = 0;
+    double warm_elapsed_ms = 0.0;
+    if (warmup_ms > 0) {
+        auto w0 = std::chrono::steady_clock::now();
+        while (warm_iters == 0 || warm_elapsed_ms < (double)warmup_ms) {
+            float wA = 0, wB = 0, wC = 0, wTot = 0;
+            int rc = run_one_iter(wA, wB, wC, wTot);
+            if (rc != 0) return rc;
+            warm_iters++;
+            warm_elapsed_ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - w0).count();
+        }
+        printf("Warmup: %d full iter(s), %.1f ms elapsed (VRM ramp + PID undershoot cleared)\n",
+               warm_iters, warm_elapsed_ms);
+    }
+
+    std::vector<float> tA_v, tB_v, tC_v, tTot_v;
+    u64 pnt_cnt = (u64)KangCnt * (u64)step_override;
+
+    nvml.start_sampling(20);
+    for (int it = 0; it < n_iters; it++) {
+        float msA = 0, msB = 0, msC = 0, msTot = 0;
+        int rc = run_one_iter(msA, msB, msC, msTot);
+        if (rc != 0) { nvml.stop_sampling(); return rc; }
+
+        if (warm_iters > 0 || it >= 3 || n_iters <= 3) {
             tA_v.push_back(msA); tB_v.push_back(msB); tC_v.push_back(msC); tTot_v.push_back(msTot);
         }
         if (it < 5 || it == n_iters - 1) {
@@ -267,17 +302,28 @@ int main(int argc, char** argv) {
                    dp_cnt, loop_cnt);
         }
     }
+    nvml.stop_sampling();
 
-    auto med = [](std::vector<float>& v) {
+    auto med = [](std::vector<float> v) {
         std::sort(v.begin(), v.end());
         return v[v.size() / 2];
     };
+    auto mean_f = [](const std::vector<float>& v) {
+        double s = 0.0;
+        for (float x : v) s += x;
+        return s / (double)v.size();
+    };
     float mA = med(tA_v), mB = med(tB_v), mC = med(tC_v), mTot = med(tTot_v);
-    printf("\n=== MEDIAN (%zu steady iters) ===\n", tTot_v.size());
+    double gkTot = (double)pnt_cnt / (mTot * 1e6);
+    double gkA   = (double)pnt_cnt / (mA * 1e6);
+    double gkMean = (double)pnt_cnt / (mean_f(tTot_v) * 1e6);
+    printf("\n=== MEDIAN (%zu steady iters, warmup=%d iters / %.0f ms) ===\n",
+           tTot_v.size(), warm_iters, warm_elapsed_ms);
     printf("KernelA: %.3f ms (%.1f%%)  KernelB: %.3f ms (%.1f%%)  KernelC: %.3f ms (%.1f%%)  Total: %.3f ms\n",
            mA, 100.0 * mA / mTot, mB, 100.0 * mB / mTot, mC, 100.0 * mC / mTot, mTot);
-    printf("THROUGHPUT: Total = %.3f GKeys/s | KernelA-only = %.3f GKeys/s\n",
-           (double)pnt_cnt / (mTot * 1e6), (double)pnt_cnt / (mA * 1e6));
+    printf("THROUGHPUT: Total = %.3f GKeys/s (mean %.3f, %.1f MKeys/s) | KernelA-only = %.3f GKeys/s\n",
+           gkTot, gkMean, gkTot * 1000.0, gkA);
+    nvml.print_summary(gkTot, gkA);
 
     if (do_verify) {
         printf("\nVerifying elliptic-curve invariant on sample of 4096 kangaroos across all SMs/groups...\n");

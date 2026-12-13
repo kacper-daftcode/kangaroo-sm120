@@ -98,7 +98,7 @@ InvOut3    = R(212, 8)
 V_yB       = R(244, 8)    # R244..R251
 LS         = "R252"
 
-# ---- Uniform Registers (UR63 = permanently 0! NEVER write UR63!) ----
+# ---- Uniform Registers (URZ = permanently 0! NEVER write URZ!) ----
 CPolicy         = "UR0"
 IterCnt         = "UR2"
 BlockCnt        = "UR3"
@@ -108,7 +108,7 @@ DbgBase         = "UR8"
 uGrStride       = "UR10"
 uPartStride     = "UR11"
 uTwoGrStride    = "UR12"
-uTwoThrCnt      = "UR13"
+uThrCnt         = "UR13"
 uElevenGrStride = "UR14"
 uGrLoopCnt      = "UR15"
 uMaskA          = "UR16"
@@ -130,7 +130,7 @@ L1S2Base        = "UR36"
 LastPntsBase    = "UR38"
 uDP_Mask        = "UR40"
 JumpsListBase   = "UR42"
-uThrCnt         = "UR44"
+uTwoThrCnt      = "UR44"  # Paired with uKangGrInd (UR45) -> single 64-bit URF pair (RD6 #020)
 uKangGrInd      = "UR45"
 uKangCnt        = "UR46"
 DPTableBaseB    = "UR48"
@@ -228,7 +228,7 @@ def build_dropin_turbo_kernel_b(regcount=128, use_ef64=True):
     lines[655] = "    [B------:R-:W-:Y:S01] NOP ;"
     lines[656] = "    [B------:R-:W-:Y:S01] BRA.U !UP0, .step_loop_beg ;"
     assert "UMOV UR22, UR24" in lines[812] and "UIADD3 UR19" in lines[813] and "BRXU.U UR22 -0x2fe0" in lines[814], lines[812:815]
-    lines[812] = "    [B------:R-:W-:Y:S01] UIADD3 UR19, UPT, UPT, UR19, 0x1, UR63 ;"
+    lines[812] = "    [B------:R-:W-:Y:S01] UIADD3 UR19, UPT, UPT, UR19, 0x1, URZ ;"
     lines[813] = "    [B------:R-:W-:Y:S01] BRA.U !UP0, .main_loop_beg ;"
     lines[814] = "    [B------:R-:W-:Y:S01] NOP ;"
 
@@ -282,7 +282,7 @@ def build_dropin_turbo_kernel_b(regcount=128, use_ef64=True):
                 f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P4, PT, {rvA0}, R52, P5 ;",
                 f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P3, PT, {rvA1}, R52, P5 ;",
                 f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P2, PT, {rvA2}, R52, P5 ;",
-                f"    [B------:R-:W-:Y:S02] ISETP.EQ.U32.AND P1, PT, {rvA3}, R52, P5 ;",
+                f"    [B------:R-:W-:-:S03] ISETP.EQ.U32.AND P1, PT, {rvA3}, R52, P5 ;",
                 f"    [B------:R-:W-:Y:S01] PLOP3.LUT P0, PT, P0, P4, P3, 0xfe, 0x0 ;",
                 f"    [B------:R-:W-:Y:S01] ISETP.EQ.U32.AND P4, PT, {rvB0}, R60, P6 ;",
                 f"    [B------:R-:W-:Y:S02] ISETP.EQ.U32.AND P3, PT, {rvB1}, R60, P6 ;",
@@ -322,7 +322,6 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     emit(f"    [B------:R-:W0:Y:S01] S2R {tThr}, SR_TID.X ;")
     emit(f"    [B------:R-:W0:Y:S01] S2R {tBlk}, SR_CTAID.X ;")
     emit(f"    [B------:R-:W0:Y:S01] S2UR {uBlockID}, SR_CTAID.X ;")
-    emit(f"    [B------:R-:W-:Y:S01] UMOV UR63, 0x0 ;")
     emit(f"    [B------:R-:W0:Y:S01] LDCU.64 {CPolicy}, c[0x0][0x358] ;")
     emit(f"    [B------:R-:W0:Y:S01] LDCU.64 {L2Base}, c[0x0][0x380] ;")
     emit(f"    [B------:R-:W0:Y:S01] LDCU.64 {j12Base}, c[0x0][0x388] ;")
@@ -339,27 +338,27 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
 
     emit(f"    [B0-----:R-:W-:-:S04] IMAD {gID}, {tBlk}, 0x100, {tThr} ;")
     # Raise uStopThr to BlockCnt*8 - stop_thr_margin (safely < WarpCnt - 32) to prevent early InvSM shutdown!
-    emit(f"    [B------:R-:W-:-:S05] UIMAD {uStopThr}, {BlockCnt}, 0x8, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uStopThr}, UPT, UPT, {uStopThr}, -{hex(stop_thr_margin)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uThrCnt}, {BlockCnt}, 0x100, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTwoThrCnt}, {uThrCnt}, 0x2, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uKangCnt}, {uThrCnt}, {hex(GROUP_SIZE)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uGrStride}, {BlockCnt}, {hex(256*32)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTwoGrStride}, {uGrStride}, 0x2, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uElevenGrStride}, {uGrStride}, {hex(HALF_GROUP-1)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uPartStride}, {uGrStride}, {hex(GROUP_SIZE)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uPartStrideDbl}, {uGrStride}, {hex(2*GROUP_SIZE)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uHalfPartStride}, {uGrStride}, {hex(HALF_GROUP)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uYPrevOfs}, UPT, UPT, {uPartStride}, -{uGrStride}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uYPrev2Ofs}, UPT, UPT, {uYPrevOfs}, -{uGrStride}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCPrev1Ofs}, UPT, UPT, {uPartStrideDbl}, -{uGrStride}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCPrev2Ofs}, UPT, UPT, {uPartStrideDbl}, -{uTwoGrStride}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCPrev3Ofs}, UPT, UPT, {uCPrev2Ofs}, -{uGrStride}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCPrev4Ofs}, UPT, UPT, {uCPrev3Ofs}, -{uGrStride}, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S05] UIMAD {uStopThr}, {BlockCnt}, 0x8, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uStopThr}, UPT, UPT, {uStopThr}, -{hex(stop_thr_margin)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uThrCnt}, {BlockCnt}, 0x100, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTwoThrCnt}, {uThrCnt}, 0x2, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uKangCnt}, {uThrCnt}, {hex(GROUP_SIZE)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uGrStride}, {BlockCnt}, {hex(256*32)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTwoGrStride}, {uGrStride}, 0x2, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uElevenGrStride}, {uGrStride}, {hex(HALF_GROUP-1)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uPartStride}, {uGrStride}, {hex(GROUP_SIZE)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uPartStrideDbl}, {uGrStride}, {hex(2*GROUP_SIZE)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uHalfPartStride}, {uGrStride}, {hex(HALF_GROUP)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uYPrevOfs}, UPT, UPT, {uPartStride}, -{uGrStride}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uYPrev2Ofs}, UPT, UPT, {uYPrevOfs}, -{uGrStride}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCPrev1Ofs}, UPT, UPT, {uPartStrideDbl}, -{uGrStride}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCPrev2Ofs}, UPT, UPT, {uPartStrideDbl}, -{uTwoGrStride}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCPrev3Ofs}, UPT, UPT, {uCPrev2Ofs}, -{uGrStride}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uCPrev4Ofs}, UPT, UPT, {uCPrev3Ofs}, -{uGrStride}, URZ ;")
     emit(f"    [B------:R-:W-:-:S04] UIMAD.WIDE.U32 {InvBase}, {uPartStride}, 0x3, {L2Base} ;")
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uOne}, 0x1 ;")
-    emit(f"    [B------:R-:W-:-:S06] UIADD3 {uTmpTmp1}, UPT, UPT, {IterCnt}, {hex(MD_LEN)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTmpTmp0}, {uTmpTmp1}, {hex(GROUP_SIZE*256*2)}, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S06] UIADD3 {uTmpTmp1}, UPT, UPT, {IterCnt}, {hex(MD_LEN)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIMAD {uTmpTmp0}, {uTmpTmp1}, {hex(GROUP_SIZE*256*2)}, URZ ;")
     emit(f"    [B------:R-:W-:Y:S01] UIMAD.WIDE {DPTableBaseB}, {uKangCnt}, 0x4, {DPTableBase} ;")
     emit(f"    [B------:R-:W-:Y:S02] UIMAD.WIDE {JumpsListBase}, {uBlockID}, {uTmpTmp0}, {JumpsListBase} ;")
 
@@ -369,7 +368,7 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     # ---- Copy 96 KB Jumps12 into LDS ----
     emit(f"    [B------:R-:W-:Y:S01] MOV {TmpA}, 0xb ;")
     emit(f"    [B------:R-:W-:Y:S01] IMAD {xOfs}, {tThr}, 0x20, RZ ;")
-    emit(f"    [B------:R-:W-:Y:S02] IMAD {dOfs}, {tThr}, 0x2, RZ ;")
+    emit(f"    [B------:R-:W-:-:S03] IMAD {dOfs}, {tThr}, 0x2, RZ ;")
     emit(".label_lds_loop:")
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P0, PT, {TmpA}, 0x0, PT ;")
     emit(f"    [B------:R4:W0:Y:S02] LDG.E.NA.EFL2.256.STRONG.GPU {V_xB[4]}, {V_xB[0]}, [{xOfs}.U32+{j12Base}], 0xff ;")
@@ -377,7 +376,7 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     emit(f"    [B----4-:R-:W-:Y:S02] IADD3 {xOfs}, PT, PT, {xOfs}, 0x2000, RZ ;")
     emit(f"    [B0-----:R5:W-:Y:S02] STS.128 [{dOfs}.X16], {V_xB[0]} ;")
     emit(f"    [B------:R5:W-:Y:S02] STS.128 [{dOfs}.X16+0x10], {V_xB[4]} ;")
-    emit(f"    [B-----5:R-:W-:Y:S02] IADD3 {dOfs}, PT, PT, {dOfs}, 0x200, RZ ;")
+    emit(f"    [B-----5:R-:W-:-:S03] IADD3 {dOfs}, PT, PT, {dOfs}, 0x200, RZ ;")
     emit(f"    [B------:R-:W-:-:S01] @!P0 BRA.U .label_lds_loop ;")
 
     emit(f"    [B------:R-:W-:-:S05] IMAD {yOfs}, {gID}, 0x4, RZ ;")
@@ -387,7 +386,7 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uCallB1}, 0x0 ;")
     emit(f"    [B------:R-:W-:Y:S01] MOV {NT_A[1]}, 0x0 ;")
     emit(f"    [B------:R-:W-:Y:S01] MOV {NT_B[1]}, 0x0 ;")
-    emit(f"    [B------:R-:W-:Y:S01] UISETP.NE.AND UP2, UPT, UR63, UR63, UPT ;")
+    emit(f"    [B------:R-:W-:Y:S01] UISETP.NE.AND UP2, UPT, URZ, URZ, UPT ;")
 
     # ---- Load first half-group X into SaveRegs[0..11] ----
     emit(f"    [B------:R-:W-:-:S05] IMAD {xOfs}, {gID}, 0x20, RZ ;")
@@ -406,10 +405,10 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
 
     emit(".after_prolog:")
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uPrologFlag}, 0x0 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uLastPntInd}, UPT, UPT, -{IterCnt}, {hex(MD_LEN)}, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {uLastPntInd}, UPT, UPT, -{IterCnt}, {hex(MD_LEN)}, URZ ;")
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uItLoopInd}, 0x0 ;")
-    emit(f"    [B------:R-:W-:-:S05] UIMAD {IterCnt}, {IterCnt}, 0x2, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S04] UIADD3 {IterCnt}, UPT, UPT, {IterCnt}, -0x1, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S05] UIMAD {IterCnt}, {IterCnt}, 0x2, URZ ;")
+    emit(f"    [B------:R-:W-:-:S04] UIADD3 {IterCnt}, UPT, UPT, {IterCnt}, -0x1, URZ ;")
 
     # ======================== MAIN ITERATION LOOP ========================
     emit(".iter_loop_beg:")
@@ -479,7 +478,7 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     emit(".Calc_ToInv_L2:")
     emit(f"    [B------:R-:W-:Y:S01] IADD3 {cOfs}, PT, PT, {cOfs}, {uGrStride}, RZ ;")
     emit(f"    [B------:R-:W-:Y:S01] IADD3 {TmpA}, PT, PT, {xOfs}.reuse, {uGrStride}, RZ ;")
-    emit(f"    [B------:R-:W-:Y:S01] IADD3 {idxXA}, PT, PT, {xOfs}, {uTwoGrStride}, RZ ;")
+    emit(f"    [B------:R-:W-:Y:S02] IADD3 {idxXA}, PT, PT, {xOfs}, {uTwoGrStride}, RZ ;")
     emit(f"    [B------:R-:W-:-:S04] IADD3 {dOfs}, PT, PT, {cOfs}, {uGrStride}, RZ ;")
     emit(f"    [B------:R-:W-:-:S05] IADD3 {idxXB}, PT, PT, {idxXA}, {uGrStride}, RZ ;")
     emit(f"    [B------:R5:W0:Y:S01] LDG.E.EL.ELL2.256.STRONG.GPU {V_xA[4]}, {V_xA[0]}, [{xOfs}.U32+{L2Base}], 0xff ;")
@@ -538,7 +537,7 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     lines.extend("    " + l for l in gen_single_mulmod_v4(V_a, V_b, V_lamA, Rt1, "ctil6", COLD_HANDLERS, post_plop_lines=cti6_plop))
 
     emit(".cti_done:")
-    emit(f"    [B------:R-:W-:-:S13] UISETP.NE.AND UP0, UPT, {uPrologFlag}, UR63, UPT ;")
+    emit(f"    [B------:R-:W-:-:S13] UISETP.NE.AND UP0, UPT, {uPrologFlag}, URZ, UPT ;")
     emit(f"    [B------:R-:W-:Y:S01] BRA.U UP0, .Send_ToInv_prolog ;")
 
     # ================ 2+3. ZERO-BUBBLE FUSED 2-WAY Recv_Inv || Send_ToInv ================
@@ -631,9 +630,9 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     emit(".Send_ToInv_tail:")
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P1, PT, {Rt1[0]}, RZ, PT ;")
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P5, PT, {jmpA}, RZ, PT ;")
-    emit(f"    [B------:R-:W-:Y:S01] ULOP3.LUT UP1, {uScratch}, {uItLoopInd}, 0x1, UR63, 0xc0, !UPT ;")
-    emit(f"    [B------:R-:W-:Y:S01] UISETP.GE.AND UP4, UPT, {uLastPntInd}, UR63, UPT ;")
-    emit(f"    [B------:R-:W-:Y:S01] UIMAD {uKangGrInd}, {uThrCnt}, {hex(HALF_GROUP - 1)}, UR63 ;")
+    emit(f"    [B------:R-:W-:Y:S01] ULOP3.LUT UP1, {uScratch}, {uItLoopInd}, 0x1, URZ, 0xc0, !UPT ;")
+    emit(f"    [B------:R-:W-:Y:S01] UISETP.GE.AND UP4, UPT, {uLastPntInd}, URZ, UPT ;")
+    emit(f"    [B------:R-:W-:Y:S01] UIMAD {uKangGrInd}, {uThrCnt}, {hex(HALF_GROUP - 1)}, URZ ;")
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uGrLoopCnt}, {hex(PAIR_CNT - 1)} ;")
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uGrInd}, {hex((HALF_GROUP - 1) * 2 * 256)} ;")
     emit(f"    [B------:R-:W-:Y:S01] UMOV {uMaskA}, {hex(1 << (HALF_GROUP - 1))} ;")
@@ -641,7 +640,7 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     emit(f"    [B------:R5:W-:Y:S02] @P1 STG.E.EL.ELL2.256.STRONG.GPU [{V_yA[5]}.U32+{InvBase}+{hex(0x2400 + 4*32768)}], {V_lamA[0]}, {V_lamA[4]}, 0xff ;")
     emit(f"    [B------:R-:W-:Y:S01] @UP1 UMOV {uMaskA}, {hex(1 << (GROUP_SIZE - 1))} ;")
     emit(f"    [B------:R-:W-:Y:S01] @UP1 UIMAD {uKangGrInd}, {uThrCnt}, {hex(HALF_GROUP)}, {uKangGrInd} ;")
-    emit(f"    [B------:R-:W-:Y:S01] @UP4 UIMAD {uTmpTmp0}, {uLastPntInd}, {uPartStrideDbl}, UR63 ;")
+    emit(f"    [B------:R-:W-:Y:S01] @UP4 UIMAD {uTmpTmp0}, {uLastPntInd}, {uPartStrideDbl}, URZ ;")
     lines.extend("    " + s for s in copy16_interleaved(V_xA, SaveRegs[11*8:12*8], V_xB, SaveRegs[10*8:11*8], guard="@P6", tail_stall=1))
     emit(f"    [B-----5:R-:W-:-:S06] MEMBAR.ALL.GPU ;")
     emit(f"    [B------:R5:W-:Y:S02] @P5 STG.E.EL.STRONG.GPU [{V_yA[0]}.U32+{InvBase}+0x2400], {V_yA[3]} ;")
@@ -652,9 +651,9 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     emit(f"    [B------:R4:W0:Y:S02] @!P6 LDG.E.EL.ELL2.256.STRONG.GPU {V_xB[4]}, {V_xB[0]}, [{dOfs}.U32+{L2Base}], 0xff ;")
 
     emit(".np_pair_loop:")
-    emit(f"    [B------:R-:W-:Y:S01] UISETP.NE.AND UP0, UPT, {uGrLoopCnt}, UR63, UPT ;")
+    emit(f"    [B------:R-:W-:Y:S01] UISETP.NE.AND UP0, UPT, {uGrLoopCnt}, URZ, UPT ;")
     emit(f"    [B------:R-:W-:Y:S01] UISETP.GT.AND UP3, UPT, {uGrLoopCnt}, 0x1, UPT ;")
-    emit(f"    [B------:R-:W-:-:S11] USHF.R.U32.HI {uMaskB}, UR63, 0x1, {uMaskA} ;")
+    emit(f"    [B------:R-:W-:-:S11] USHF.R.U32.HI {uMaskB}, URZ, 0x1, {uMaskA} ;")
 
     # 1. Step A1 (p > 0)
     emit(f"    [B------:R-:W-:Y:S01] BRA.U !UP0, .np_last_fa1 ;")
@@ -735,9 +734,9 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
         ".sk_fb_pfx:",
     ]
     fb_plop = [
-        f"[B------:R-:W-:Y:S01] UIMAD {uCallB0}, {uGrLoopCnt}, 0x110, UR63 ;",
+        f"[B------:R-:W-:Y:S01] UIMAD {uCallB0}, {uGrLoopCnt}, 0x110, URZ ;",
         f"[B----4-:R-:W-:-:S05] IADD3 {dOfs}, PT, PT, {xOfs}, -{uGrStride}, RZ ;",
-        f"[B------:R-:W-:-:S06] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.after_sx_ab, .SaveX_AB), UR63 ;",
+        f"[B------:R-:W-:-:S06] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.after_sx_ab, .SaveX_AB), URZ ;",
     ]
     lines.extend("    " + s for s in gen_2way_mulmod(
         V_a, V_yB, V_lamB, Rt1, V_yA, V_b, V_lamA, Rt2, "np_fb", COLD_HANDLERS,
@@ -778,7 +777,7 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
 
     COLD_HANDLERS.extend([
         ".cold_lpx:",
-        f"    [B----4-:R-:W-:-:S05] IADD3 {dOfs}, PT, PT, {xOfs}, -{uGrStride}, RZ ;",
+        f"    [B----45:R-:W-:-:S05] IADD3 {dOfs}, PT, PT, {xOfs}, -{uGrStride}, RZ ;",
         f"    [B------:R-:W-:Y:S01] IADD3 {Rt1[2]}, PT, PT, {xOfs}, {uTmpTmp0}, RZ ;",
         f"    [B------:R-:W-:-:S05] IADD3 {Rt1[3]}, PT, PT, {dOfs}, {uTmpTmp0}, RZ ;",
         f"    [B------:R5:W-:Y:S01] STG.E.NA.EFL2.256.STRONG.GPU [{Rt1[2]}.U32+{LastPntsBase}], {V_yA[0]}, {V_yA[4]}, 0xff ;",
@@ -814,7 +813,7 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     lines.extend("    " + s for s in sch_sub_fc)
     emit(f"    [B------:R-:W-:Y:S01] MOV {idxXA}, 0xff000000 ;")
     emit(f"    [B------:R-:W-:Y:S01] MOV {idxXB}, 0xff000000 ;")
-    emit(f"    [B------:R-:W-:-:S10] UIADD3 {uGrLoopCnt}, UPT, UPT, {uGrLoopCnt}, -0x1, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S10] UIADD3 {uGrLoopCnt}, UPT, UPT, {uGrLoopCnt}, -0x1, URZ ;")
 
     fc_r7 = [
         f"[B----4-:R-:W-:-:S04] IADD3 {xOfs}, PT, PT, {xOfs}, -{uTwoGrStride}, RZ ;",
@@ -845,8 +844,8 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     emit(f"    [B------:R-:W-:Y:S01] LOP3.LUT P4, RZ, {LS}, {uMaskB}, RZ, 0xc0, !PT ;")
     emit(f"    [B------:R-:W-:Y:S01] LOP3.LUT P2, RZ, {V_yA[0]}, 0x1, RZ, 0xc0, !PT ;")
     emit(f"    [B------:R-:W-:Y:S01] LOP3.LUT P5, RZ, {V_yB[0]}, 0x1, RZ, 0xc0, !PT ;")
-    emit(f"    [B------:R-:W-:Y:S01] UISETP.GE.AND UP0, UPT, {uGrLoopCnt}, UR63, UPT ;")
-    emit(f"    [B------:R-:W-:Y:S01] UIMAD {uCallB0}, {uGrLoopCnt}, 0x110, UR63 ;")
+    emit(f"    [B------:R-:W-:Y:S01] UISETP.GE.AND UP0, UPT, {uGrLoopCnt}, URZ, UPT ;")
+    emit(f"    [B------:R-:W-:Y:S01] UIMAD {uCallB0}, {uGrLoopCnt}, 0x110, URZ ;")
     emit(f"    [B------:R-:W-:-:S05] IADD3 {TmpA}, PT, PT, {TmpA}, {uGrInd}, {TmpA} ;")
     emit(f"    [B------:R-:W-:-:S04] IADD3 {Rt1[7]}, PT, PT, {TmpA}, -0x200, RZ ;")
     emit(f"    [B------:R-:W-:Y:S01] @!P0 SGXT.U32 {idxXA}, {TmpB}, 0x9 ;")
@@ -861,13 +860,13 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P2, PT, {idxXA}, {Rt1[0]}, PT ;")
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P3, PT, {idxXB}, {Rt1[1]}, PT ;")
     emit(f"    [B------:R-:W-:Y:S01] @P4 LOP3.LUT {LS}, {LS}, {uMaskB}, RZ, 0x30, !PT ;")
-    emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uKangGrInd}, UPT, UPT, {uKangGrInd}, -{uTwoThrCnt}, UR63 ;")
+    emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uKangGrInd}, UPT, UPT, {uKangGrInd}, -{uTwoThrCnt}, URZ ;")
     emit(f"    [B------:R4:W-:Y:S01] STG.E.NA.U16.STRONG.GPU [{TmpA}.U32+{JumpsListBase}], {jmpA} ;")
     emit(f"    [B------:R4:W-:Y:S01] STG.E.NA.U16.STRONG.GPU [{Rt1[7]}.U32+{JumpsListBase}], {jmpB} ;")
-    emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uGrInd}, UPT, UPT, {uGrInd}, -{hex(2*2*256)}, UR63 ;")
-    emit(f"    [B------:R-:W-:-:S07] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.np_pair_loop, .LoadX_AB), UR63 ;")
+    emit(f"    [B------:R-:W-:Y:S01] UIADD3 {uGrInd}, UPT, UPT, {uGrInd}, -{hex(2*2*256)}, URZ ;")
+    emit(f"    [B------:R-:W-:-:S07] UIADD3 {uRetB0}, UPT, UPT, -{uCallB0}, __REL__(.np_pair_loop, .LoadX_AB), URZ ;")
     emit(f"    [B------:R-:W-:-:S03] @P2 LOP3.LUT {LS}, {LS}, {uMaskA}, RZ, 0xfc, !PT ;")
-    emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskA}, UR63, 0x2, {uMaskA} ;")
+    emit(f"    [B------:R-:W-:Y:S01] USHF.R.U32.HI {uMaskA}, URZ, 0x2, {uMaskA} ;")
     emit(f"    [B------:R-:W-:Y:S02] @P3 LOP3.LUT {LS}, {LS}, {uMaskB}, RZ, 0xfc, !PT ;")
     emit(f"    [B------:R-:W-:Y:S01] BRA.U !UP0, .np_done ;")
     emit(f"    [B------:R-:W-:Y:S01] @P6 BRXU.U {uCallB}, .LoadX_AB ;")
@@ -885,14 +884,14 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     # ---- Slim outer iter loop control (dead REDG [InvBase+0x400] removed!) ----
     emit(".np_done:")
     emit(f"    [B------:R-:W-:Y:S01] UISETP.LT.AND UP0, UPT, {uItLoopInd}, {IterCnt}, UPT ;")
-    emit(f"    [B------:R-:W-:Y:S01] ULOP3.LUT UP1, {uScratch}, {uItLoopInd}, 0x1, UR63, 0xc0, !UPT ;")
+    emit(f"    [B------:R-:W-:Y:S01] ULOP3.LUT UP1, {uScratch}, {uItLoopInd}, 0x1, URZ, 0xc0, !UPT ;")
     emit(f"    [B------:R-:W-:Y:S01] UIMAD.WIDE {JumpsListBase}, {uOne}, {hex(HALF_GROUP*256*2)}, {JumpsListBase} ;")
-    emit(f"    [B------:R-:W-:-:S08] UIADD3 {uItLoopInd}, UPT, UPT, {uItLoopInd}, 0x1, UR63 ;")
-    emit(f"    [B----45:R-:W-:Y:S01] @UP1 UIADD3 {uLastPntInd}, UPT, UPT, {uLastPntInd}, 0x1, UR63 ;")
+    emit(f"    [B------:R-:W-:-:S08] UIADD3 {uItLoopInd}, UPT, UPT, {uItLoopInd}, 0x1, URZ ;")
+    emit(f"    [B----45:R-:W-:Y:S01] @UP1 UIADD3 {uLastPntInd}, UPT, UPT, {uLastPntInd}, 0x1, URZ ;")
     emit(f"    [B------:R-:W-:Y:S01] BRA.U UP0, .iter_loop_beg ;")
 
     # ---- Producer epilogue ----
-    emit(f"    [B------:R-:W-:-:S05] SGXT.U32 {jmpA}, {gID}, 0x5 ;")
+    emit(f"    [B------:R-:W-:-:S06] SGXT.U32 {jmpA}, {gID}, 0x5 ;")
     emit(f"    [B------:R-:W-:-:S13] ISETP.EQ.AND P0, PT, {jmpA}, RZ, PT ;")
     emit(f"    [B------:R-:W-:-:S05] MOV {TmpA}, 0x1 ;")
     emit(f"    [B------:R4:W-:Y:S02] @P0 REDG.E.ADD.EL.STRONG.GPU [RZ.U32+{InvBase}+0x100], {TmpA} ;")
@@ -914,7 +913,7 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     for k in range(8):
         emit(f"    [B------:R-:W0:Y:S0{'2' if k==7 else '1'}] SHFL.BFLY PT, {EightSaveB[k]}, {V_xB[k]}, 0x2, 0x1f ;")
     lines.extend("    " + s for s in gen_single_mulmod_v4(EightSaveB, V_xB, V_lamB, Rt1, "ptx2", COLD_HANDLERS, first_wait="B0-----"))
-    emit(f"    [B------:R-:W-:-:S05] SGXT.U32 {jmpA}, {gID}, 0x5 ;")
+    emit(f"    [B------:R-:W-:-:S06] SGXT.U32 {jmpA}, {gID}, 0x5 ;")
     emit(f"    [B------:R-:W-:Y:S01] ISETP.EQ.AND P5, PT, {jmpA}, RZ, PT ;")
     emit(f"    [B------:R-:W-:-:S05] MOV {TmpA}, 0x1 ;")
     for k in range(8):
@@ -969,11 +968,11 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     # ======================== INVERTER SMs (w6_7sm: 6 warps/InvSM = 42 active warps!) ========================
     emit(".inv_sm_begin:")
     if max_inv_warps_per_sm < 8:
-        emit(f"    [B------:R-:W-:-:S05] SGXT.U32 R20, {gID}, 0x8 ;")
+        emit(f"    [B------:R-:W-:-:S06] SGXT.U32 R20, {gID}, 0x8 ;")
         emit(f"    [B------:R-:W-:-:S13] ISETP.GE.AND P5, PT, R20, {hex(max_inv_warps_per_sm*32)}, PT ;")
         emit(f"    [B------:R-:W-:Y:S01] @P5 EXIT ;")
     emit(f"    [B------:R-:W-:-:S05] SGXT.U32 {InvLaneID}, {gID}, 0x5 ;")
-    emit(f"    [B------:R-:W-:Y:S01] UISETP.EQ.AND UP2, UPT, UR63, UR63, UPT ;")
+    emit(f"    [B------:R-:W-:Y:S01] UISETP.EQ.AND UP2, UPT, URZ, URZ, UPT ;")
     emit(f"    [B------:R-:W-:-:S13] ISETP.EQ.AND P6, PT, {InvLaneID}, RZ, PT ;")
     emit(f"    [B------:R-:W-:-:S05] MOV {TmpA}, 0x1 ;")
     emit(".inv_main_loop:")
@@ -988,7 +987,7 @@ def build_stage10_5090_kernel_a(max_inv_warps_per_sm=6, stop_thr_margin=0x60):
     emit(".inv_wait32_loop:")
     emit(f"    [B------:R-:W0:Y:S02] @P0 LDG.E.EL.STRONG.GPU {EightSaveA[0]}, [{xOfs}.U32+{InvBase}+0x2400] ;")
     emit(f"    [B0-----:R-:W-:-:S05] SHF.R.U32.HI {EightSaveA[1]}, RZ, 0xc, {EightSaveA[0]} ;")
-    emit(f"    [B------:R-:W-:-:S05] SGXT.U32 {EightSaveA[2]}, {EightSaveA[0]}, 0xc ;")
+    emit(f"    [B------:R-:W-:-:S06] SGXT.U32 {EightSaveA[2]}, {EightSaveA[0]}, 0xc ;")
     emit(f"    [B------:R-:W-:-:S13] ISETP.NE.AND P1, PT, {EightSaveA[2]}, RZ, PT ;")
     emit(f"    [B------:R-:W-:-:S13] ISETP.EQ.AND P1, PT, {EightSaveA[1]}, {yOfs}, P1 ;")
     emit(f"    [B------:R-:W-:-:S13] PLOP3.LUT P0, PT, P0, P1, PT, 0x20, 0x0 ;")
