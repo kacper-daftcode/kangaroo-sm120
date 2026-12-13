@@ -49,48 +49,60 @@ two   = "UR56"
 
 
 def emit_mul_256_by_u31_ops(dst, src, ri, t, p_guard="@P3", p_c="P0"):
-    """dst[0..8] = src[0..8] * ri (ri >= 0, < 2^31). 16 insts, 2-IMAD.WIDE pairs for .reuse!"""
+    """dst[0..8] = src[0..8] * ri (ri >= 0, < 2^31). 16 insts, parity-adaptive 2-IMAD.WIDE pairs for .reuse!"""
     g = (p_guard + " ") if p_guard else ""
-    return [
-        f"{g}IMAD.WIDE.U32 {dst[0]}, {src[0]}, {ri}, RZ",
-        f"{g}IMAD.WIDE.U32 {t[0]}, {src[1]}, {ri}, RZ",
-        f"{g}IMAD.WIDE.U32 {dst[2]}, {src[2]}, {ri}, RZ",
-        f"{g}IMAD.WIDE.U32 {t[2]}, {src[3]}, {ri}, RZ",
-        f"{g}IADD3 {dst[1]}, {p_c}, PT, {dst[1]}, {t[0]}, RZ",
-        f"{g}IADD3.X {dst[2]}, {p_c}, PT, {dst[2]}, {t[1]}, RZ, {p_c}, !PT",
-        f"{g}IMAD.WIDE.U32 {dst[4]}, {src[4]}, {ri}, RZ",
-        f"{g}IMAD.WIDE.U32 {t[4]}, {src[5]}, {ri}, RZ",
-        f"{g}IADD3.X {dst[3]}, {p_c}, PT, {dst[3]}, {t[2]}, RZ, {p_c}, !PT",
-        f"{g}IADD3.X {dst[4]}, {p_c}, PT, {dst[4]}, {t[3]}, RZ, {p_c}, !PT",
-        f"{g}IMAD.WIDE.U32 {dst[6]}, {src[6]}, {ri}, RZ",
-        f"{g}IMAD.WIDE.U32 {t[0]}, {src[7]}, {ri}, RZ",
-        f"{g}IADD3.X {dst[5]}, {p_c}, PT, {dst[5]}, {t[4]}, RZ, {p_c}, !PT",
-        f"{g}IADD3.X {dst[6]}, {p_c}, PT, {dst[6]}, {t[5]}, RZ, {p_c}, !PT",
-        f"{g}IADD3.X {dst[7]}, {p_c}, PT, {dst[7]}, {t[0]}, RZ, {p_c}, !PT",
-        f"{g}IMAD.X {dst[8]}, {src[8]}, {ri}, {t[1]}, {p_c}",
-    ]
+    odd_first = (int(ri[1:]) % 2 == int(src[0][1:]) % 2)
+    def pair(ev_op, od_op):
+        return [od_op, ev_op] if odd_first else [ev_op, od_op]
+    return (
+        pair(f"{g}IMAD.WIDE.U32 {dst[0]}, {src[0]}, {ri}, RZ", f"{g}IMAD.WIDE.U32 {t[0]}, {src[1]}, {ri}, RZ")
+        + pair(f"{g}IMAD.WIDE.U32 {dst[2]}, {src[2]}, {ri}, RZ", f"{g}IMAD.WIDE.U32 {t[2]}, {src[3]}, {ri}, RZ")
+        + [
+            f"{g}IADD3 {dst[1]}, {p_c}, PT, {dst[1]}, {t[0]}, RZ",
+            f"{g}IADD3.X {dst[2]}, {p_c}, PT, {dst[2]}, {t[1]}, RZ, {p_c}, !PT",
+        ]
+        + pair(f"{g}IMAD.WIDE.U32 {dst[4]}, {src[4]}, {ri}, RZ", f"{g}IMAD.WIDE.U32 {t[4]}, {src[5]}, {ri}, RZ")
+        + [
+            f"{g}IADD3.X {dst[3]}, {p_c}, PT, {dst[3]}, {t[2]}, RZ, {p_c}, !PT",
+            f"{g}IADD3.X {dst[4]}, {p_c}, PT, {dst[4]}, {t[3]}, RZ, {p_c}, !PT",
+        ]
+        + pair(f"{g}IMAD.WIDE.U32 {dst[6]}, {src[6]}, {ri}, RZ", f"{g}IMAD.WIDE.U32 {t[0]}, {src[7]}, {ri}, RZ")
+        + [
+            f"{g}IADD3.X {dst[5]}, {p_c}, PT, {dst[5]}, {t[4]}, RZ, {p_c}, !PT",
+            f"{g}IADD3.X {dst[6]}, {p_c}, PT, {dst[6]}, {t[5]}, RZ, {p_c}, !PT",
+            f"{g}IADD3.X {dst[7]}, {p_c}, PT, {dst[7]}, {t[0]}, RZ, {p_c}, !PT",
+            f"{g}IMAD.X {dst[8]}, {src[8]}, {ri}, {t[1]}, {p_c}",
+        ]
+    )
 
 
 def emit_mul_256_by_i32_ops(dst, src, ri, t, aval, p_guard="@P3", p_neg="P1", p_c1="P2", p_c2="P0"):
-    """dst[0..8] = src[0..8] * ri (signed 31-bit ri). Uses aval + t[0..5]."""
+    """dst[0..8] = src[0..8] * ri (signed 31-bit ri). Uses aval + t[0..5]; parity-adaptive IMAD.WIDE pairs."""
     g = (p_guard + " ") if p_guard else ""
     gp = p_guard[1:] if p_guard else "PT"
+    odd_first = (int(aval[1:]) % 2 == int(src[0][1:]) % 2)
+    def pair(ev_op, od_op):
+        return [od_op, ev_op] if odd_first else [ev_op, od_op]
+    p0 = pair(f"{g}IMAD.WIDE.U32 {dst[0]}, {src[0]}, {aval}, RZ", f"{g}IMAD.WIDE.U32 {t[0]}, {src[1]}, {aval}, RZ")
+    p1 = pair(f"{g}IMAD.WIDE.U32 {dst[2]}, {src[2]}, {aval}, RZ", f"{g}IMAD.WIDE.U32 {t[2]}, {src[3]}, {aval}, RZ")
+    p2 = pair(f"{g}IMAD.WIDE.U32 {dst[4]}, {src[4]}, {aval}, RZ", f"{g}IMAD.WIDE.U32 {t[4]}, {src[5]}, {aval}, RZ")
+    p3 = pair(f"{g}IMAD.WIDE.U32 {dst[6]}, {src[6]}, {aval}, RZ", f"{g}IMAD.WIDE.U32 {t[0]}, {src[7]}, {aval}, RZ")
     return [
         f"{g}IABS {aval}, {ri}",
         f"ISETP.LT.AND {p_neg}, PT, {ri}, RZ, {gp}",
-        f"{g}IMAD.WIDE.U32 {dst[0]}, {src[0]}, {aval}, RZ",
-        f"{g}IMAD.WIDE.U32 {t[0]}, {src[1]}, {aval}, RZ",
-        f"{g}IMAD.WIDE.U32 {dst[2]}, {src[2]}, {aval}, RZ",
+        p0[0],
+        p0[1],
+        p1[0],
         f"{g}IADD3 {dst[1]}, {p_c1}, PT, {dst[1]}, {t[0]}, RZ",
-        f"{g}IMAD.WIDE.U32 {t[2]}, {src[3]}, {aval}, RZ",
+        p1[1],
         f"{g}IADD3.X {dst[2]}, {p_c1}, PT, {dst[2]}, {t[1]}, RZ, {p_c1}, !PT",
-        f"{g}IMAD.WIDE.U32 {dst[4]}, {src[4]}, {aval}, RZ",
+        p2[0],
         f"{g}IADD3.X {dst[3]}, {p_c1}, PT, {dst[3]}, {t[2]}, RZ, {p_c1}, !PT",
-        f"{g}IMAD.WIDE.U32 {t[4]}, {src[5]}, {aval}, RZ",
+        p2[1],
         f"{g}IADD3.X {dst[4]}, {p_c1}, PT, {dst[4]}, {t[3]}, RZ, {p_c1}, !PT",
-        f"{g}IMAD.WIDE.U32 {dst[6]}, {src[6]}, {aval}, RZ",
+        p3[0],
         f"{g}IADD3.X {dst[5]}, {p_c1}, PT, {dst[5]}, {t[4]}, RZ, {p_c1}, !PT",
-        f"{g}IMAD.WIDE.U32 {t[0]}, {src[7]}, {aval}, RZ",
+        p3[1],
         f"@{p_neg} IADD3.X {dst[0]}, {p_c2}, PT, RZ, ~{dst[0]}, RZ, PT, !PT",
         f"{g}IADD3.X {dst[6]}, {p_c1}, PT, {dst[6]}, {t[5]}, RZ, {p_c1}, !PT",
         f"@{p_neg} IADD3.X {dst[1]}, {p_c2}, PT, RZ, ~{dst[1]}, RZ, {p_c2}, !PT",
@@ -107,37 +119,42 @@ def emit_mul_256_by_i32_ops(dst, src, ri, t, aval, p_guard="@P3", p_neg="P1", p_
 
 
 def emit_mul_256_by_u31_add_shift_ops(dst, src, ri, radd, tmp, t, p_guard="@P3", p_c1="P0", p_c2="P1"):
-    """dst[0..8] = (src[0..8] * ri + radd[0..8]) >> 30 (arithmetic). 2-IMAD.WIDE pairs for .reuse!"""
+    """dst[0..8] = (src[0..8] * ri + radd[0..8]) >> 30 (arithmetic). Parity-adaptive 2-IMAD.WIDE pairs for .reuse!"""
     g = (p_guard + " ") if p_guard else ""
-    return [
-        f"{g}IMAD.WIDE.U32 {tmp[0]}, {src[0]}, {ri}, RZ",
-        f"{g}IMAD.WIDE.U32 {t[0]}, {src[1]}, {ri}, RZ",
-        f"{g}IMAD.WIDE.U32 {tmp[2]}, {src[2]}, {ri}, RZ",
-        f"{g}IMAD.WIDE.U32 {t[2]}, {src[3]}, {ri}, RZ",
-        f"{g}IADD3 {tmp[0]}, {p_c1}, PT, {tmp[0]}, {radd[0]}, RZ",
-        f"{g}IADD3.X {tmp[1]}, {p_c1}, {p_c2}, {tmp[1]}, {t[0]}, {radd[1]}, {p_c1}, !PT",
-        f"{g}IMAD.WIDE.U32 {tmp[4]}, {src[4]}, {ri}, RZ",
-        f"{g}IMAD.WIDE.U32 {t[4]}, {src[5]}, {ri}, RZ",
-        f"{g}IADD3.X {tmp[2]}, {p_c1}, {p_c2}, {tmp[2]}, {t[1]}, {radd[2]}, {p_c1}, {p_c2}",
-        f"{g}IADD3.X {tmp[3]}, {p_c1}, {p_c2}, {tmp[3]}, {t[2]}, {radd[3]}, {p_c1}, {p_c2}",
-        f"{g}IMAD.WIDE.U32 {tmp[6]}, {src[6]}, {ri}, RZ",
-        f"{g}IMAD.WIDE.U32 {t[0]}, {src[7]}, {ri}, RZ",
-        f"{g}IADD3.X {tmp[4]}, {p_c1}, {p_c2}, {tmp[4]}, {t[3]}, {radd[4]}, {p_c1}, {p_c2}",
-        f"{g}IADD3.X {tmp[5]}, {p_c1}, {p_c2}, {tmp[5]}, {t[4]}, {radd[5]}, {p_c1}, {p_c2}",
-        f"{g}IADD3.X {tmp[6]}, {p_c1}, {p_c2}, {tmp[6]}, {t[5]}, {radd[6]}, {p_c1}, {p_c2}",
-        f"{g}IMAD {tmp[8]}, {src[8]}, {ri}, {t[1]}",
-        f"{g}SHF.R.U32 {dst[0]}, {tmp[0]}, 0x1e, {tmp[1]}",
-        f"{g}IADD3.X {tmp[7]}, {p_c1}, {p_c2}, {tmp[7]}, {t[0]}, {radd[7]}, {p_c1}, {p_c2}",
-        f"{g}SHF.R.U32 {dst[1]}, {tmp[1]}, 0x1e, {tmp[2]}",
-        f"{g}SHF.R.U32 {dst[2]}, {tmp[2]}, 0x1e, {tmp[3]}",
-        f"{g}IADD3.X {tmp[8]}, PT, PT, {tmp[8]}, RZ, {radd[8]}, {p_c1}, {p_c2}",
-        f"{g}SHF.R.U32 {dst[3]}, {tmp[3]}, 0x1e, {tmp[4]}",
-        f"{g}SHF.R.U32 {dst[4]}, {tmp[4]}, 0x1e, {tmp[5]}",
-        f"{g}SHF.R.U32 {dst[5]}, {tmp[5]}, 0x1e, {tmp[6]}",
-        f"{g}SHF.R.U32 {dst[6]}, {tmp[6]}, 0x1e, {tmp[7]}",
-        f"{g}SHF.R.U32 {dst[7]}, {tmp[7]}, 0x1e, {tmp[8]}",
-        f"{g}SHF.R.S32.HI {dst[8]}, RZ, 0x1e, {tmp[8]}",
-    ]
+    odd_first = (int(ri[1:]) % 2 == int(src[0][1:]) % 2)
+    def pair(ev_op, od_op):
+        return [od_op, ev_op] if odd_first else [ev_op, od_op]
+    return (
+        pair(f"{g}IMAD.WIDE.U32 {tmp[0]}, {src[0]}, {ri}, RZ", f"{g}IMAD.WIDE.U32 {t[0]}, {src[1]}, {ri}, RZ")
+        + pair(f"{g}IMAD.WIDE.U32 {tmp[2]}, {src[2]}, {ri}, RZ", f"{g}IMAD.WIDE.U32 {t[2]}, {src[3]}, {ri}, RZ")
+        + [
+            f"{g}IADD3 {tmp[0]}, {p_c1}, PT, {tmp[0]}, {radd[0]}, RZ",
+            f"{g}IADD3.X {tmp[1]}, {p_c1}, {p_c2}, {tmp[1]}, {t[0]}, {radd[1]}, {p_c1}, !PT",
+        ]
+        + pair(f"{g}IMAD.WIDE.U32 {tmp[4]}, {src[4]}, {ri}, RZ", f"{g}IMAD.WIDE.U32 {t[4]}, {src[5]}, {ri}, RZ")
+        + [
+            f"{g}IADD3.X {tmp[2]}, {p_c1}, {p_c2}, {tmp[2]}, {t[1]}, {radd[2]}, {p_c1}, {p_c2}",
+            f"{g}IADD3.X {tmp[3]}, {p_c1}, {p_c2}, {tmp[3]}, {t[2]}, {radd[3]}, {p_c1}, {p_c2}",
+        ]
+        + pair(f"{g}IMAD.WIDE.U32 {tmp[6]}, {src[6]}, {ri}, RZ", f"{g}IMAD.WIDE.U32 {t[0]}, {src[7]}, {ri}, RZ")
+        + [
+            f"{g}IADD3.X {tmp[4]}, {p_c1}, {p_c2}, {tmp[4]}, {t[3]}, {radd[4]}, {p_c1}, {p_c2}",
+            f"{g}IADD3.X {tmp[5]}, {p_c1}, {p_c2}, {tmp[5]}, {t[4]}, {radd[5]}, {p_c1}, {p_c2}",
+            f"{g}IADD3.X {tmp[6]}, {p_c1}, {p_c2}, {tmp[6]}, {t[5]}, {radd[6]}, {p_c1}, {p_c2}",
+            f"{g}IMAD {tmp[8]}, {src[8]}, {ri}, {t[1]}",
+            f"{g}SHF.R.U32 {dst[0]}, {tmp[0]}, 0x1e, {tmp[1]}",
+            f"{g}IADD3.X {tmp[7]}, {p_c1}, {p_c2}, {tmp[7]}, {t[0]}, {radd[7]}, {p_c1}, {p_c2}",
+            f"{g}SHF.R.U32 {dst[1]}, {tmp[1]}, 0x1e, {tmp[2]}",
+            f"{g}SHF.R.U32 {dst[2]}, {tmp[2]}, 0x1e, {tmp[3]}",
+            f"{g}IADD3.X {tmp[8]}, PT, PT, {tmp[8]}, RZ, {radd[8]}, {p_c1}, {p_c2}",
+            f"{g}SHF.R.U32 {dst[3]}, {tmp[3]}, 0x1e, {tmp[4]}",
+            f"{g}SHF.R.U32 {dst[4]}, {tmp[4]}, 0x1e, {tmp[5]}",
+            f"{g}SHF.R.U32 {dst[5]}, {tmp[5]}, 0x1e, {tmp[6]}",
+            f"{g}SHF.R.U32 {dst[6]}, {tmp[6]}, 0x1e, {tmp[7]}",
+            f"{g}SHF.R.U32 {dst[7]}, {tmp[7]}, 0x1e, {tmp[8]}",
+            f"{g}SHF.R.S32.HI {dst[8]}, RZ, 0x1e, {tmp[8]}",
+        ]
+    )
 
 
 def emit_mul_P_add_shift_ops(dst, rval, raddA, qreg, p_guard="@P3", p_c1="P0", p_c2="P1"):

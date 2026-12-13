@@ -73,23 +73,22 @@ SaveRegs   = R(148, 96)   # R148..R243 (12 points X[0..11] of Half 0!)
 V_yB       = R(244, 8)    # R244..R251
 LS         = "R252"
 
-# ---- Uniform Registers (URZ = 0, UR56 used by opt_inv!) ----
-CPolicy         = "UR0"
+# ---- Uniform Registers (URZ = 0, UR56 used by opt_inv!; RD7 #024 128-bit aligned quad UR[4k:4k+3], UR >> 2) ----
+CPolicy         = "UR0"   # Q0: {CPolicy=UR0:1, IterCnt=UR2, uItLoopInd=UR3} -> 1q UISETP.LT at .np_done!
 IterCnt         = "UR2"
-BlockCnt        = "UR3"
+uItLoopInd      = "UR3"
 L2Base          = "UR4"
 j12Base         = "UR6"
 DbgBase         = "UR8"
 uGrStride       = "UR10"
 uPartStride     = "UR11"
 uTwoGrStride    = "UR12"
-uThrCnt         = "UR13"
+BlockCnt        = "UR13"
 uLastGrOfs      = "UR14"  # (HALF_GROUP - 1) * uGrStride
 uGrLoopCnt      = "UR15"
 uMaskA          = "UR16"
 uMaskB          = "UR17"
 uHalfCStride    = "UR18"  # HALF_C * uGrStride
-uItLoopInd      = "UR19"
 InvBase         = "UR20"  # UR20:UR21 = TKparams.Reserved2
 uStopThr        = "UR22"
 uHalfPartStride = "UR23"
@@ -106,23 +105,22 @@ uCPrev4Ofs      = "UR33"  # dynamic per-half! Set before NP loop!
 DPTableBase     = "UR34"
 L1S2Base        = "UR36"
 LastPntsBase    = "UR38"
-uDP_Mask        = "UR40"
+uDP_Mask        = "UR40"  # Q10: {uDP_Mask=UR40, uOne=UR41, JumpsListBase=UR42:43} -> 1q UIMAD.WIDE at .np_done!
+uOne            = "UR41"
 JumpsListBase   = "UR42"
-uTwoThrCnt      = "UR44"  # Paired with uKangGrInd (UR45) -> single 64-bit URF pair (RD6 #020)
+uTwoThrCnt      = "UR44"  # Q11: {uTwoThrCnt=UR44, uKangGrInd=UR45, uKangCnt=UR46, uThrCnt=UR47} -> 1q hot-loop URF quad (RD7 #024)
 uKangGrInd      = "UR45"
 uKangCnt        = "UR46"
+uThrCnt         = "UR47"
 DPTableBaseB    = "UR48"
-uBlockID        = "UR50"
 uGrInd          = "UR51"
-uOne            = "UR52"
 uPartStrideDbl  = "UR53"
 uIterCntOrig    = "UR54"
 uLastPntInd     = "UR55"
-uTmpTmp0        = "UR56"
+uTmpTmp0        = "UR56"  # Q14: {uTmpTmp0=UR56, uTmpTmp1=UR57, uPrologFlag=UR58, uBlockID=UR59} -> 3q->2q JumpsListBase init!
 uTmpTmp1        = "UR57"
 uPrologFlag     = "UR58"
-uCPrev1Ofs      = "UR59"  # dynamic per-half!
-uCPrev2Ofs      = "UR60"  # dynamic per-half!
+uBlockID        = "UR59"
 uYPrev2Ofs      = "UR61"  # uPartStride - 2*uGrStride
 uCLastPairOfs   = "UR62"  # uPartStrideDbl + (HALF_C - 2) * uGrStride
 

@@ -98,22 +98,21 @@ InvOut3    = R(212, 8)
 V_yB       = R(244, 8)    # R244..R251
 LS         = "R252"
 
-# ---- Uniform Registers (URZ = permanently 0! NEVER write URZ!) ----
-CPolicy         = "UR0"
+# ---- Uniform Registers (URZ = permanently 0! NEVER write URZ!; RD7 #024 128-bit aligned quad UR[4k:4k+3], UR >> 2) ----
+CPolicy         = "UR0"   # Q0: {CPolicy=UR0:1, IterCnt=UR2, uItLoopInd=UR3} -> 1q UISETP.LT at .np_done!
 IterCnt         = "UR2"
-BlockCnt        = "UR3"
+uItLoopInd      = "UR3"
 L2Base          = "UR4"
 j12Base         = "UR6"
 DbgBase         = "UR8"
 uGrStride       = "UR10"
 uPartStride     = "UR11"
 uTwoGrStride    = "UR12"
-uThrCnt         = "UR13"
+BlockCnt        = "UR13"
 uElevenGrStride = "UR14"
 uGrLoopCnt      = "UR15"
 uMaskA          = "UR16"
 uMaskB          = "UR17"
-uItLoopInd      = "UR19"
 InvBase         = "UR20"
 uStopThr        = "UR22"
 uHalfPartStride = "UR23"
@@ -128,15 +127,16 @@ uCPrev4Ofs      = "UR33"
 DPTableBase     = "UR34"
 L1S2Base        = "UR36"
 LastPntsBase    = "UR38"
-uDP_Mask        = "UR40"
+uDP_Mask        = "UR40"  # Q10: {uDP_Mask=UR40, uOne=UR41, JumpsListBase=UR42:43} -> 1q UIMAD.WIDE at .np_done!
+uOne            = "UR41"
 JumpsListBase   = "UR42"
-uTwoThrCnt      = "UR44"  # Paired with uKangGrInd (UR45) -> single 64-bit URF pair (RD6 #020)
+uTwoThrCnt      = "UR44"  # Q11: {uTwoThrCnt=UR44, uKangGrInd=UR45, uKangCnt=UR46, uThrCnt=UR47} -> 1q hot-loop URF quad (RD7 #024)
 uKangGrInd      = "UR45"
 uKangCnt        = "UR46"
+uThrCnt         = "UR47"
 DPTableBaseB    = "UR48"
 uBlockID        = "UR50"
 uGrInd          = "UR51"
-uOne            = "UR52"
 uPartStrideDbl  = "UR53"
 uIterCntOrig    = "UR54"
 uLastPntInd     = "UR55"
@@ -220,10 +220,18 @@ def build_dropin_turbo_kernel_b(regcount=128, use_ef64=True):
     lines[24] = lines[24].replace("0x5", "0x3")
 
     # Replace both BRXU.U loop jumps cleanly with BRA.U (preserving RC's exact BlockCnt-CTA outer loop!)
+    # RD7 #024 128-bit aligned quad Q7 {UR28..31}: reclaim dead BRXU target UR30 for IterCnt-1 (was UR35)
+    # so hot step-loop UISETP.GE.AND UP0, UPT, UR29, UR30, UPT reads 100% from single quad Q7 (2q -> 1q!)
+    assert "UIADD3 UR35, UPT, UPT, UR2, -0x1, URZ" in lines[40], lines[40]
+    lines[40] = lines[40].replace("UIADD3 UR35,", "UIADD3 UR30,")
     assert "IMAD.U32 R3, R1, 0x78000, RZ" in lines[49], lines[49]
     lines[49] = ".main_loop_beg:\n" + lines[49]
+    assert "UMOV UR30, 0x0" in lines[109], lines[109]
+    lines[109] = "    [B------:R-:W-:Y:S01] NOP ;"
     assert "DEPBAR.LE SB0, 0x9" in lines[112], lines[112]
     lines[112] = ".step_loop_beg:\n" + lines[112]
+    assert "UISETP.GE.AND UP0, UPT, UR29, UR35, UPT" in lines[654], lines[654]
+    lines[654] = lines[654].replace("UR29, UR35,", "UR29, UR30,")
     assert "UMOV UR30, UR32" in lines[655] and "BRXU.U UR30 -0x2210" in lines[656], (lines[655], lines[656])
     lines[655] = "    [B------:R-:W-:Y:S01] NOP ;"
     lines[656] = "    [B------:R-:W-:Y:S01] BRA.U !UP0, .step_loop_beg ;"

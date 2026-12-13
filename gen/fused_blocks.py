@@ -266,7 +266,279 @@ def exact_schedule(ops, apply_reuse=True, tail_stall=4):
                 prefix = (g1 + " ") if g1 else ""
                 ops_tagged[i] = prefix + mn1 + " " + ", ".join(p1)
                 yields[i] = "Y"
-    return [f"[B------:R-:W-:{y}:S{s:02d}] {op} ;" for op, s, y in zip(ops_tagged, stalls, yields)], sum(stalls)
+    sch = [f"[B------:R-:W-:{y}:S{s:02d}] {op} ;" for op, s, y in zip(ops_tagged, stalls, yields)]
+    verify_zero_write_snoop_rfc(sch, context="exact_schedule")
+    return sch, sum(stalls)
+
+
+_RFC_LINE_RE = re.compile(
+    r"\[B[0-5-]{6}:R[0-5-]:W[0-5-]:([Y-]):S(\d\d)\]\s+(.*?)\s*;"
+)
+_RFC_GUARD_RE = re.compile(r"^(@!?U?P\d+)\s+(.*)$")
+_RFC_BRACKET_REG_RE = re.compile(r"\[[^\]]*\bR(\d+)\b")
+
+
+def _rfc_reg_num(tok):
+    t = tok.strip().lstrip("~-").split(".")[0]
+    if t.startswith("R") and t[1:].isdigit():
+        return int(t[1:])
+    return None
+
+
+def _parse_rfc_insn(line):
+    """Parse a scheduled SASS line for RD7 #024 6-entry zero-write-snoop RFC verification.
+
+    Returns None for labels/directives/blank lines, or:
+      (y_flag, stall, mnem, guard, dsts: set[int], src_slots: dict[int, list[tuple[int, bool]]])
+    where src_slots maps RF collector slot in {0, 1, 2} -> [(reg_num, has_reuse), ...].
+    """
+    m = _RFC_LINE_RE.search(line)
+    if not m:
+        return None
+    y_flag = (m.group(1) == "Y")
+    stall = int(m.group(2))
+    body = m.group(3).strip()
+    guard = None
+    gm = _RFC_GUARD_RE.match(body)
+    if gm:
+        guard = gm.group(1)
+        body = gm.group(2).strip()
+    mnem, rest = body.split(" ", 1) if " " in body else (body, "")
+    raw_args = [a.strip() for a in rest.split(",")] if rest else []
+
+    dsts = set()
+    src_slots = {}
+
+    def add_src(slot, tok):
+        r = _rfc_reg_num(tok)
+        if r is not None:
+            src_slots.setdefault(slot, []).append((r, ".reuse" in tok))
+
+    def add_src_pair(slot, tok):
+        r = _rfc_reg_num(tok)
+        if r is not None:
+            is_r = ".reuse" in tok
+            src_slots.setdefault(slot, []).append((r, is_r))
+            src_slots.setdefault(slot, []).append((r + 1, is_r))
+
+    # Uniform / control / barrier / no-GPR-write ops
+    if mnem.startswith((
+        "BRA", "BRX", "EXIT", "RET", "BAR", "MEMBAR", "DEPBAR", "NOP", "NANOSLEEP",
+        "LDCU", "S2UR", "UMOV", "UIADD", "UIMAD", "ULOP", "USHF", "USEL", "UISETP", "UPLOP",
+        "PLOP3",
+    )):
+        return y_flag, stall, mnem, guard, dsts, src_slots
+
+    if mnem.startswith("IMAD.WIDE"):
+        rd = _rfc_reg_num(raw_args[0])
+        if rd is not None:
+            dsts.add(rd)
+            dsts.add(rd + 1)
+        idx = 2 if (raw_args[1].startswith("P") or raw_args[1] == "PT") else 1
+        add_src(0, raw_args[idx])
+        add_src(1, raw_args[idx + 1])
+        add_src_pair(2, raw_args[idx + 2])
+    elif mnem.startswith("IMAD.MOV"):
+        rd = _rfc_reg_num(raw_args[0])
+        if rd is not None:
+            dsts.add(rd)
+        for sl, tok in enumerate(raw_args[1:4]):
+            add_src(sl, tok)
+    elif mnem.startswith("IMAD"):
+        rd = _rfc_reg_num(raw_args[0])
+        if rd is not None:
+            dsts.add(rd)
+        for sl, tok in enumerate(raw_args[1:4]):
+            add_src(sl, tok)
+    elif mnem.startswith("IADD3"):
+        rd = _rfc_reg_num(raw_args[0])
+        if rd is not None:
+            dsts.add(rd)
+        for sl, tok in enumerate(raw_args[3:6]):
+            add_src(sl, tok)
+    elif mnem.startswith("LOP3"):
+        idx = 1 if (raw_args[0].startswith("P") or raw_args[0] == "PT") else 0
+        rd = _rfc_reg_num(raw_args[idx])
+        if rd is not None:
+            dsts.add(rd)
+        for sl, tok in enumerate(raw_args[idx + 1:idx + 4]):
+            add_src(sl, tok)
+    elif mnem.startswith("MOV"):
+        rd = _rfc_reg_num(raw_args[0])
+        if rd is not None:
+            dsts.add(rd)
+        # MOV Rd, Rb encodes its GPR source on RF collector slot 1 on Blackwell SM120.
+        if len(raw_args) > 1:
+            add_src(1, raw_args[1])
+    elif mnem.startswith(("SHF", "SEL", "VIMNMX", "IMNMX", "LEA", "FFMA", "FADD", "FMUL", "PRMT")):
+        rd = _rfc_reg_num(raw_args[0])
+        if rd is not None:
+            dsts.add(rd)
+        for sl, tok in enumerate(raw_args[1:4]):
+            add_src(sl, tok)
+    elif mnem.startswith(("SGXT", "IABS", "I2FP", "MUFU", "I2I", "F2F", "F2I", "POPC", "FLO", "BREV")):
+        rd = _rfc_reg_num(raw_args[0])
+        if rd is not None:
+            dsts.add(rd)
+        for sl, tok in enumerate(raw_args[1:3]):
+            add_src(sl, tok)
+    elif mnem.startswith("ISETP"):
+        for sl, tok in enumerate(raw_args[2:4]):
+            add_src(sl, tok)
+    elif mnem.startswith("SHFL"):
+        rd = _rfc_reg_num(raw_args[1])
+        if rd is not None:
+            dsts.add(rd)
+        for sl, tok in enumerate(raw_args[2:5]):
+            add_src(sl, tok)
+    elif mnem.startswith(("LDG", "LDS")):
+        if ".256" in mnem:
+            rA, rB = _rfc_reg_num(raw_args[0]), _rfc_reg_num(raw_args[1])
+            if rA is not None:
+                dsts.update(range(rA, rA + 4))
+            if rB is not None:
+                dsts.update(range(rB, rB + 4))
+        elif ".128" in mnem:
+            rA = _rfc_reg_num(raw_args[0])
+            if rA is not None:
+                dsts.update(range(rA, rA + 4))
+        elif ".64" in mnem:
+            rA = _rfc_reg_num(raw_args[0])
+            if rA is not None:
+                dsts.update(range(rA, rA + 2))
+        else:
+            rA = _rfc_reg_num(raw_args[0])
+            if rA is not None:
+                dsts.add(rA)
+        bm = _RFC_BRACKET_REG_RE.search(rest)
+        if bm:
+            src_slots.setdefault(0, []).append((int(bm.group(1)), False))
+    elif mnem.startswith(("STG", "STS", "REDG")):
+        bm = _RFC_BRACKET_REG_RE.search(rest)
+        if bm:
+            src_slots.setdefault(0, []).append((int(bm.group(1)), False))
+        for tok in raw_args[1:]:
+            if "[" in tok:
+                continue
+            r = _rfc_reg_num(tok)
+            if r is not None:
+                width = 4 if (".128" in mnem or ".256" in mnem) else (2 if ".64" in mnem else 1)
+                for off in range(width):
+                    src_slots.setdefault(1, []).append((r + off, ".reuse" in tok))
+    elif mnem.startswith(("S2R", "CS2R")):
+        rA = _rfc_reg_num(raw_args[0])
+        if rA is not None:
+            dsts.add(rA)
+    elif mnem.startswith("ATOMG"):
+        rA = _rfc_reg_num(raw_args[1])
+        if rA is not None:
+            dsts.add(rA)
+        bm = _RFC_BRACKET_REG_RE.search(rest)
+        if bm:
+            src_slots.setdefault(0, []).append((int(bm.group(1)), False))
+        if len(raw_args) > 3:
+            add_src(1, raw_args[3])
+    else:
+        # Conservative fallback for any other GPR instruction: treat arg0 as dst, rest as src0..2
+        if raw_args:
+            rd = _rfc_reg_num(raw_args[0])
+            if rd is not None:
+                dsts.add(rd)
+            for sl, tok in enumerate(raw_args[1:4]):
+                add_src(sl, tok)
+
+    return y_flag, stall, mnem, guard, dsts, src_slots
+
+
+def verify_zero_write_snoop_rfc(sch_lines, context="schedule"):
+    """Fail-closed RD7 #024 6-entry (slot in {0,1,2} x bank in {0,1}) zero-write-snoop RFC verifier.
+
+    Blackwell SM120 / SM103a silicon law (#024):
+      - The 6-entry RFC (3 collector slots x 2 parity banks r%2) has ZERO write-snooping across ALL pipes
+        (MOV, FADD, FFMA, IADD3, IMAD, IMAD.WIDE, LDS, LDG, SHFL, MUFU, self-overwriting .reuse).
+      - A .reuse + Y=1 (hi[45]=1) entry on (slot, r%2) remains live until EITHER:
+          (a) a DIFFERENT register r' != r with r'%2 == r%2 is read on the same slot (read-eviction), OR
+          (b) any instruction executes with Y=0 (hi[45]=0, flag `-`), flushing all 6 entries.
+      - Overwriting `r` on ANY pipe marks the RFC entry dirty; any subsequent read of `r` on `slot`
+        (especially at S >= 6 or self-overwriting .reuse) silently returns stale pre-write data!
+
+    Raises RuntimeError (fail-closed) on any violation. Returns total `.reuse` operands audited.
+    """
+    rfc = {}  # (slot, bank) -> dict(reg, set_idx, set_stall, set_line, dirty_by, dist_since_dirty)
+    violations = []
+    reuse_audited = 0
+
+    for idx, line in enumerate(sch_lines):
+        parsed = _parse_rfc_insn(line)
+        if parsed is None:
+            continue
+        y_flag, stall, mnem, guard, dsts, src_slots = parsed
+
+        # 1. Self-overwriting .reuse & stale RFC hit check (read phase happens BEFORE write phase)
+        for slot, rlist in src_slots.items():
+            for r, has_reuse in rlist:
+                bk = r % 2
+                if has_reuse:
+                    reuse_audited += 1
+                    if r in dsts:
+                        violations.append(
+                            f"SELF_OVERWRITE_REUSE [{context}] insn#{idx}: "
+                            f"R{r}.reuse overwritten by same insn: {line.strip()}"
+                        )
+                ent = rfc.get((slot, bk))
+                if ent is not None:
+                    if ent["reg"] == r:
+                        if ent["dirty_by"] is not None:
+                            d_idx, d_line = ent["dirty_by"]
+                            violations.append(
+                                f"ZERO_WRITE_SNOOP_RFC_HAZARD [{context}] insn#{idx} "
+                                f"(slot={slot}, bank={bk}, R{r}, dist_since_dirty={ent['dist_since_dirty']}c, "
+                                f"set_stall=S{ent['set_stall']:02d}): cached at #{ent['set_idx']} "
+                                f"`{ent['set_line']}`, overwritten at #{d_idx} `{d_line}`, "
+                                f"stale read at #{idx} `{line.strip()}`"
+                            )
+                    else:
+                        # Different register on same (slot, bank) -> read-evicts cached entry
+                        del rfc[(slot, bk)]
+
+        # 2. Install new .reuse entries (when Y=1; if Y=0 it flushes immediately at step 4)
+        for slot, rlist in src_slots.items():
+            for r, has_reuse in rlist:
+                if has_reuse and y_flag:
+                    rfc[(slot, r % 2)] = {
+                        "reg": r,
+                        "set_idx": idx,
+                        "set_stall": stall,
+                        "set_line": line.strip(),
+                        "dirty_by": None,
+                        "dist_since_dirty": 0,
+                    }
+
+        # 3. Write phase: ZERO write-snooping across ALL pipes -> mark any matching live RFC entry dirty
+        if dsts:
+            for ent in rfc.values():
+                if ent["reg"] in dsts and ent["dirty_by"] is None:
+                    ent["dirty_by"] = (idx, line.strip())
+                    ent["dist_since_dirty"] = 0
+
+        # 4. Flush on Y=0 (hi[45]=0) or unconditional control transfer / barrier; else advance cycle distance
+        is_uncond_ctrl = (
+            (mnem in ("BRA", "BRA.U", "BRXU.U", "EXIT", "RET") and guard is None)
+            or mnem.startswith("BAR")
+        )
+        if (not y_flag) or is_uncond_ctrl:
+            rfc.clear()
+        else:
+            for ent in rfc.values():
+                if ent["dirty_by"] is not None:
+                    ent["dist_since_dirty"] += stall
+
+    if violations:
+        summary = "\n  ".join(violations[:8])
+        raise RuntimeError(
+            f"RD7 #024 Zero-Write-Snoop 6-Entry RFC verification FAILED ({len(violations)} finding(s)):\n  {summary}"
+        )
+    return reuse_audited
 
 
 def emit_submod_ops(X, Y, Out, p_borrow, p_add):

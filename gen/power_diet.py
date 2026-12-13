@@ -67,11 +67,13 @@ def apply_full_reuse(sch_lines):
         hdr_i, y_i, s_i, op_i, g1 = pi
         if not (1 <= s_i <= 11):
             continue
-        mn1, p1, slots1 = g1
+        mn1, p1_orig, slots1 = g1
+        p1 = list(p1_orig)
         # Collect written regs of i (cannot reuse a reg written by i itself!)
         rw_i = fb.parse_rw(op_i)[0]
         killed = set(rw_i)
         changed = False
+        added_here = 0
         for j in range(i + 1, min(n, i + 3)):
             pj = parsed[j]
             if not pj:
@@ -90,14 +92,22 @@ def apply_full_reuse(sch_lines):
                             if is_plain_r(r1) and r1 == r2 and r1 not in killed:
                                 p1[s_idx1] = r1 + ".reuse"
                                 changed = True
-                                hits += 1
+                                added_here += 1
                     break
             killed |= fb.parse_rw(pj[3])[0]
         if changed:
             new_hdr = hdr_i.replace(f":{y_i}:S{s_i:02d}]", f":Y:S{s_i:02d}]")
             new_op = mn1 + " " + ", ".join(p1)
             prefix = out[i].split("[B")[0]
+            saved_line = out[i]
             out[i] = f"{prefix}{new_hdr} {new_op} ;"
+            # RD7 #024 fail-safe: reject any .reuse + Y=1 injection that creates a zero-write-snoop RFC hazard!
+            try:
+                fb.verify_zero_write_snoop_rfc(out, context="apply_full_reuse:candidate")
+                hits += added_here
+            except RuntimeError:
+                out[i] = saved_line
+    fb.verify_zero_write_snoop_rfc(out, context="apply_full_reuse")
     return out, hits
 
 

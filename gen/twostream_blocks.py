@@ -124,6 +124,9 @@ def _gen_3pred_mul_chunks_v4(A, B, Ro, Rt, pe, po, pm, add_reg=None, corr_ops=No
     prev_p6 = pe if add_reg is not None else None
 
     for i in range(1, 8):
+        # NOTE (RD7 #024 Silicon Gate): keep fixed odd-first [(1,0),(3,2),(5,4)] + (7,6) across all rows;
+        # flipping odd rows to even-first removed 614 static OO pairs but disturbed the w=8 2-warp SMSP
+        # 3-2-3-2 carry/stall phase (+1.50 SM cy/op on gen_2way_mulmod, -0.15% to -0.22% iso-clock AB/BA).
         for pi, (ja, jb) in enumerate([(1,0), (3,2), (5,4)]):
             ch = []
             if pi == 0 and prev_p6 is not None:

@@ -95,7 +95,10 @@ def find_nvdisasm():
 
 
 def assemble_cubin(sass_lines, out_cubin, keep_sass=False):
-    """Assemble SASS lines with cubit and audit OPEX errors with nvdisasm (if available)."""
+    """Assemble SASS lines with cubit and audit RD7 #024 RFC hazards + OPEX errors."""
+    from fused_blocks import verify_zero_write_snoop_rfc
+    verify_zero_write_snoop_rfc(sass_lines, context=os.path.basename(out_cubin))
+
     cubit = find_cubit()
     table = find_table(cubit)
     nvdis = find_nvdisasm()

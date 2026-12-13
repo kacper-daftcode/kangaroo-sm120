@@ -59,15 +59,18 @@ def build_turbo_kernel_b(group_size=24, kb_ctas=340, regcount=128, use_ef64=True
     assert "MOV R3, 0x5" in lines[24], lines[24]
     lines[24] = lines[24].replace("0x5", "0x3")
 
-    # GS constants + kb_ctas ALL-SM task loop (RD6 #020 aligned 64-bit URF pairs + hardware URZ!):
-    #   - UR36 (prod_blk) paired with UR37 (saved UR18 = blk_bytes) -> UIMAD.WIDE.U32 UR16, UR37, UR36, UR48 (3->2 URF pairs!)
-    #   - UR44 (task_id)  paired with UR45 (div_mul) + URZ addend   -> UIMAD.WIDE.U32 UR54, UR44, UR45, URZ  (3->1 URF pair!)
-    #   - UR46 (kb_ctas stride), UR47 (total_tasks = BlockCnt * half_gs)
+    # GS constants + kb_ctas ALL-SM task loop (RD7 #024 128-bit aligned quad UR[4k:4k+3], UR >> 2 + hardware URZ!):
+    #   - Q12 {UR48:UR49 = saved JumpsListBase, UR50 = blk_bytes, UR51 = prod_blk}:
+    #       UIMAD.WIDE.U32 UR16, UR50, UR51, UR48 reads 100% from single 128-bit quad Q12 (2q -> 1q; UR38:UR39 holds live DPTable!)
+    #   - Q11 {UR44 = task_id, UR45 = div_mul, UR46 = kb_ctas stride, UR47 = total_tasks = BlockCnt * half_gs}:
+    #       UISETP (UR44, UR47), UIMAD.WIDE (UR44, UR45, URZ), and UIADD3 (UR44, UR46) all read 100% from single quad Q11 (1q!)
+    #   - Q7  {UR28 = BlockCnt, UR29 = step_idx, UR30 = IterCnt-1 (reclaimed from dead BRXU target)}:
+    #       hot step-loop UISETP.GE.AND UP0, UPT, UR29, UR30, UPT reads 100% from single quad Q7 (2q -> 1q!)
     lines[38] = lines[38].replace("0x3000", hex(step_bytes))
     setup_l39 = [
         "    [B------:R-:W-:Y:S01] UMOV UR48, UR16 ;",
         "    [B------:R-:W-:Y:S01] UMOV UR49, UR17 ;",
-        "    [B------:R-:W-:Y:S01] UMOV UR37, UR18 ;",
+        "    [B------:R-:W-:Y:S01] UMOV UR50, UR18 ;",
         f"    [B------:R-:W-:-:S05] UIMAD.U32 UR47, UR28, {hex(half_gs)}, URZ ;",
         "    [B------:R-:W-:Y:S01] UMOV UR44, UR36 ;",
         (
@@ -79,14 +82,16 @@ def build_turbo_kernel_b(group_size=24, kb_ctas=340, regcount=128, use_ef64=True
     if div_mul is not None:
         setup_l39.append(f"    [B------:R-:W-:Y:S01] UMOV UR45, {hex(div_mul)} ;")
     lines[39] = "\n".join(setup_l39)
+    assert "UIADD3 UR35, UPT, UPT, UR2, -0x1, URZ" in lines[40], lines[40]
+    lines[40] = lines[40].replace("UIADD3 UR35,", "UIADD3 UR30,")
     div_insns = (
         [
             "    [B------:R-:W-:-:S06] UIMAD.WIDE.U32 UR54, UR44, UR45, URZ ;",
-            f"    [B------:R-:W-:-:S06] USHF.R.U32.HI UR36, URZ, {hex(div_sh)}, UR55 ;",
+            f"    [B------:R-:W-:-:S06] USHF.R.U32.HI UR51, URZ, {hex(div_sh)}, UR55 ;",
         ]
         if div_mul is not None
         else [
-            f"    [B------:R-:W-:-:S06] USHF.R.U32.HI UR36, URZ, {hex(div_sh)}, UR44 ;",
+            f"    [B------:R-:W-:-:S06] USHF.R.U32.HI UR51, URZ, {hex(div_sh)}, UR44 ;",
         ]
     )
     lines[45] = "\n".join([
@@ -94,17 +99,23 @@ def build_turbo_kernel_b(group_size=24, kb_ctas=340, regcount=128, use_ef64=True
         "    [B------:R-:W-:-:S13] UISETP.GE.U32.AND UP0, UPT, UR44, UR47, UPT ;",
         "    [B------:R-:W-:Y:S01] BRA.U UP0, .kb_exit ;",
     ] + div_insns + [
-        f"    [B------:R-:W-:-:S06] UIMAD.U32 UR54, UR36, {hex(half_gs)}, URZ ;",
+        f"    [B------:R-:W-:-:S06] UIMAD.U32 UR54, UR51, {hex(half_gs)}, URZ ;",
         "    [B------:R-:W-:-:S06] UIADD3 UR19, UPT, UPT, UR44, -UR54, URZ ;",
-        "    [B------:R-:W-:-:S06] MOV R1, UR36 ;",
-        "    [B------:R-:W-:-:S06] UIMAD.WIDE.U32 UR16, UR37, UR36, UR48 ;",
+        "    [B------:R-:W-:-:S06] MOV R1, UR51 ;",
+        "    [B------:R-:W-:-:S06] UIMAD.WIDE.U32 UR16, UR50, UR51, UR48 ;",
     ])
     lines[49] = lines[49].replace("0x78000", hex(lt_blk_bytes))
+    assert "UIMAD.U32 UR34, UR36, 0x100, URZ" in lines[82], lines[82]
+    lines[82] = lines[82].replace("UR36, 0x100", "UR51, 0x100")
     lines[667] = lines[667].replace("0x78000", hex(lt_blk_bytes))
     for k in range(1, 10):
         lines[96 + k] = lines[96 + k].replace(f"+{hex(k*0x3000)}]", f"+{hex(k*step_bytes)}]")
     lines[106] = lines[106].replace("0x1e000", hex(10 * step_bytes))
+    assert "UMOV UR30, 0x0" in lines[109], lines[109]
+    lines[109] = "    [B------:R-:W-:Y:S01] NOP ;"
     lines[112] = ".step_loop_beg:\n" + lines[112]
+    assert "UISETP.GE.AND UP0, UPT, UR29, UR35, UPT" in lines[654], lines[654]
+    lines[654] = lines[654].replace("UR29, UR35,", "UR29, UR30,")
     lines[655] = "    [B------:R-:W-:Y:S01] NOP ;"
     lines[656] = "    [B------:R-:W-:Y:S01] BRA.U !UP0, .step_loop_beg ;"
     lines[670] = "    [B------:R-:W-:Y:S01] NOP ;"
