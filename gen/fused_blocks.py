@@ -323,7 +323,7 @@ def _parse_rfc_insn(line):
 
     # Uniform / control / barrier / no-GPR-write ops
     if mnem.startswith((
-        "BRA", "BRX", "EXIT", "RET", "BAR", "MEMBAR", "DEPBAR", "NOP", "NANOSLEEP",
+        "BRA", "BRX", "EXIT", "RET", "BAR", "MEMBAR", "DEPBAR", "LDGDEPBAR", "NOP", "NANOSLEEP",
         "LDCU", "S2UR", "UMOV", "UIADD", "UIMAD", "ULOP", "USHF", "USEL", "UISETP", "UPLOP",
         "PLOP3",
     )):
@@ -391,7 +391,11 @@ def _parse_rfc_insn(line):
             dsts.add(rd)
         for sl, tok in enumerate(raw_args[2:5]):
             add_src(sl, tok)
-    elif mnem.startswith(("LDG", "LDS")):
+    elif mnem.startswith("LDGSTS"):
+        for bm in re.finditer(r"\[([^\]]+)\]", rest):
+            for reg_s in re.findall(r"\bR(\d+)\b", bm.group(1)):
+                src_slots.setdefault(0, []).append((int(reg_s), False))
+    elif mnem.startswith(("LDG", "LDS")) and raw_args:
         if ".256" in mnem:
             rA, rB = _rfc_reg_num(raw_args[0]), _rfc_reg_num(raw_args[1])
             if rA is not None:
@@ -450,17 +454,52 @@ def _parse_rfc_insn(line):
     return y_flag, stall, mnem, guard, dsts, src_slots
 
 
-def verify_zero_write_snoop_rfc(sch_lines, context="schedule"):
+def check_predicated_rfc_reuse_d8(lines, context="schedule"):
+    """Diagnostic RD8 Front U C2 (`rt_d8_off_reuse`) checker for predicated `.reuse` operands.
+
+    Blackwell SM120 / B300 silicon law (RD8 Front U C1-C4):
+      - A conditionally predicated instruction (`@P`/`@!P`, excluding `@PT`/`@!PT`/`@UPT`/`@!UPT`)
+        executing with 0/32 active lanes does NOT allocate `.reuse` AND evicts its own `(port, bank)`
+        even when carrying `.reuse`, breaking downstream `.reuse` chains without caching.
+      - Conversely, >= 1/32 active lanes allocates all 32 lanes (so `verify_zero_write_snoop_rfc`
+        conservatively models may-allocate & poison-on-write, which remains sound even at W=32).
+
+    Returns a list of diagnostic warning strings (empty if no conditionally predicated `.reuse` found).
+    """
+    warnings = []
+    for idx, line in enumerate(lines):
+        parsed = _parse_rfc_insn(line)
+        if parsed is None:
+            continue
+        _y_flag, _stall, _mnem, guard, _dsts, src_slots = parsed
+        if guard is None or guard in ("@PT", "@!PT", "@UPT", "@!UPT"):
+            continue
+        for slot, rlist in src_slots.items():
+            for r, has_reuse in rlist:
+                if has_reuse:
+                    warnings.append(
+                        f"RD8_PRED_RFC_REUSE_D8 [{context}] insn#{idx} "
+                        f"({guard}, slot={slot}, bank={r % 2}, R{r}.reuse): "
+                        f"0/32 lanes evict (port={slot}, bank={r % 2}) without allocating .reuse "
+                        f"(RD8 Front U C2): {line.strip()}"
+                    )
+    return warnings
+
+
+def verify_zero_write_snoop_rfc(sch_lines, context="schedule", warn_predicated_d8=False):
     """Fail-closed RD7 #024 6-entry (slot in {0,1,2} x bank in {0,1}) zero-write-snoop RFC verifier.
 
-    Blackwell SM120 / SM103a silicon law (#024):
+    Blackwell SM120 / SM103a silicon law (#024 & RD8 Front U C1-C4):
       - The 6-entry RFC (3 collector slots x 2 parity banks r%2) has ZERO write-snooping across ALL pipes
         (MOV, FADD, FFMA, IADD3, IMAD, IMAD.WIDE, LDS, LDG, SHFL, MUFU, self-overwriting .reuse).
       - A .reuse + Y=1 (hi[45]=1) entry on (slot, r%2) remains live until EITHER:
           (a) a DIFFERENT register r' != r with r'%2 == r%2 is read on the same slot (read-eviction), OR
-          (b) any instruction executes with Y=0 (hi[45]=0, flag `-`), flushing all 6 entries.
+          (b) any instruction executes with Y=0 (hi[45]=0, flag `-`), flushing all 6 entries (predicate-blind).
       - Overwriting `r` on ANY pipe marks the RFC entry dirty; any subsequent read of `r` on `slot`
         (especially at S >= 6 or self-overwriting .reuse) silently returns stale pre-write data!
+      - Conditionally predicated ops (`@P`/`@!P`): >= 1/32 lanes allocates all 32 lanes (conservatively
+        modeled here as may-allocate & poison-on-write, sound at W=32); call `check_predicated_rfc_reuse_d8`
+        (or pass `warn_predicated_d8=True`) for diagnostic Front U C2 `d8` 0/32 eviction warnings.
 
     Raises RuntimeError (fail-closed) on any violation. Returns total `.reuse` operands audited.
     """
@@ -538,6 +577,16 @@ def verify_zero_write_snoop_rfc(sch_lines, context="schedule"):
         raise RuntimeError(
             f"RD7 #024 Zero-Write-Snoop 6-Entry RFC verification FAILED ({len(violations)} finding(s)):\n  {summary}"
         )
+    if warn_predicated_d8:
+        d8_warns = check_predicated_rfc_reuse_d8(sch_lines, context=context)
+        if d8_warns:
+            import sys
+            for w in d8_warns[:8]:
+                sys.stderr.write(f"WARN: {w}\n")
+            if len(d8_warns) > 8:
+                sys.stderr.write(
+                    f"WARN: ... ({len(d8_warns) - 8} more RD8_PRED_RFC_REUSE_D8 diagnostic(s) in {context})\n"
+                )
     return reuse_audited
 
 

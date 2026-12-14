@@ -8,6 +8,7 @@ Overrides (all optional):
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -94,10 +95,174 @@ def find_nvdisasm():
     return None
 
 
+_RD8_CTRL_RE = re.compile(
+    r"\[B([0-5-]{6}):R([0-5-]):W([0-5-]):([Y-]):S(\d\d)\]\s+(.*?)\s*;"
+)
+_RD8_GUARD_RE = re.compile(r"^(@!?U?P\d+)\s+(.*)$")
+_RD8_NONUNIFORM_SR_RE = re.compile(
+    r"\b(SR_TID(?:\.[XYZ])?|SR_LANEID|SR_VIRTID)\b", re.IGNORECASE
+)
+_RD8_BRACKET_RE = re.compile(r"\[([^\]]+)\]")
+_RD8_GPR_RE = re.compile(r"\bR(\d+)\b")
+
+
+def verify_rd8_scoreboard_and_war(lines, context="schedule"):
+    """Fail-closed RD8 Blackwell scoreboard, DEPBAR.LE, S2UR, and LDS_ADDR WAR verifier.
+
+    Enforces four silicon-certified RD8 P0 soundness laws on scheduled SASS lines:
+      1. Universal `[Wx:Y:S01] -> [Bx]` (and `[Rx:Y:S01] -> [Bx]`) ban (Front U C12 / Front T C8):
+         any scoreboard setter with `Y=1` and `S01` (exempting `LDGDEPBAR`) immediately followed
+         by an instruction waiting on that same scoreboard silently corrupts 100% (`0%` pass)
+         across all variable-latency producers (`S2UR`, `LDCU`, `S2R`, `LDS`, `LDG`).
+      2. Unconditional `DEPBAR.LE S >= 4` floor for BOTH `Y=0` and `Y=1` (Front T C8):
+         `S01..S03` corrupts 100% at `Y=0` (`W=1`) and `12.5%-55%` at `S03:Y` (`W=32`).
+      3. `S2UR` non-uniform SR ban (Front U C12): `S2UR` reading `SR_TID.{X,Y,Z}`, `SR_LANEID`,
+         or `SR_VIRTID` silently returns `0` on both SM120 and B300.
+      4. Post-FIFO `LDS_ADDR` WAR ban (Front T C7): overwriting an `LDS` address GPR before
+         waiting on that `LDS`'s read barrier `Rx` (or write barrier `Wx`) silently corrupts
+         `320/320` (`100%`) behind slow MIO ops through `S12` on both SM120 and B300.
+
+    Raises RuntimeError (fail-closed) on any violation. Returns total SASS instructions audited.
+    """
+    try:
+        from fused_blocks import _parse_rfc_insn
+    except ImportError:
+        from .fused_blocks import _parse_rfc_insn
+
+    violations = []
+    insns_audited = 0
+    prev_meta = None  # (idx, mnem, guard, set_bars, y_flag, stall, line_stripped)
+    pending_lds = {}  # addr_reg -> list[dict(idx, rbar, wbar, line)]
+
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith((".entry", ".endentry")):
+            prev_meta = None
+            pending_lds.clear()
+            continue
+
+        m = _RD8_CTRL_RE.search(line)
+        if not m:
+            continue
+
+        insns_audited += 1
+        bmask, rbar_s, wbar_s, y_s, stall_s, body = m.groups()
+        waits = {int(c) for c in bmask if c != "-"}
+        rbar = int(rbar_s) if rbar_s != "-" else None
+        wbar = int(wbar_s) if wbar_s != "-" else None
+        y_flag = (y_s == "Y")
+        stall = int(stall_s)
+
+        body = body.strip()
+        guard = None
+        gm = _RD8_GUARD_RE.match(body)
+        if gm:
+            guard = gm.group(1)
+            body_nog = gm.group(2).strip()
+        else:
+            body_nog = body
+        mnem = body_nog.split()[0].upper() if body_nog else ""
+
+        # Rule 1: Universal [Wx:Y:S01] / [Rx:Y:S01] -> [Bx] ban (exempting LDGDEPBAR)
+        if prev_meta is not None:
+            p_idx, p_mnem, _p_guard, p_bars, p_y, p_stall, p_line = prev_meta
+            if p_y and p_stall == 1 and p_mnem != "LDGDEPBAR":
+                hit = p_bars & waits
+                if hit:
+                    bars_s = ",".join(str(b) for b in sorted(hit))
+                    violations.append(
+                        f"RD8_WX_Y_S01_TO_BX [{context}] insn#{p_idx}->#{idx} (B{bars_s}): "
+                        f"`{p_line}` sets barrier at Y:S01 immediately before waiter `{stripped}` "
+                        f"(use S01:- or >= S02:Y; RD8 Front U C12 / Front T C8)"
+                    )
+
+        # Rule 2: Unconditional DEPBAR.LE S >= 4 (both Y=0 and Y=1)
+        if mnem == "DEPBAR" or mnem.startswith("DEPBAR."):
+            if stall < 4:
+                violations.append(
+                    f"RD8_DEPBAR_LE_STALL_LT4 [{context}] insn#{idx}: "
+                    f"{mnem} has {y_s}:S{stall:02d} (< S04); Blackwell DEPBAR.LE unconditionally "
+                    f"requires S >= 4 for BOTH Y=0 and Y=1 (RD8 Front T C8): `{stripped}`"
+                )
+
+        # Rule 3: S2UR non-uniform special-register ban (SR_TID.*, SR_LANEID, SR_VIRTID)
+        if mnem == "S2UR" or mnem.startswith("S2UR."):
+            srm = _RD8_NONUNIFORM_SR_RE.search(body_nog)
+            if srm:
+                violations.append(
+                    f"RD8_S2UR_NONUNIFORM_SR [{context}] insn#{idx}: "
+                    f"S2UR reads non-uniform SR `{srm.group(1)}` (silently returns 0 on Blackwell; "
+                    f"use S2R; RD8 Front U C12): `{stripped}`"
+                )
+
+        # Rule 4: Post-FIFO LDS_ADDR WAR check (waits on current insn drain BEFORE its dst write)
+        if waits and pending_lds:
+            for ar in list(pending_lds.keys()):
+                remaining = [
+                    e for e in pending_lds[ar]
+                    if (e["rbar"] not in waits) and (e["wbar"] not in waits)
+                ]
+                if remaining:
+                    pending_lds[ar] = remaining
+                else:
+                    del pending_lds[ar]
+
+        parsed_rfc = _parse_rfc_insn(line)
+        dsts = parsed_rfc[4] if parsed_rfc is not None else set()
+        if dsts and pending_lds:
+            for d in sorted(dsts):
+                if d in pending_lds:
+                    for e in pending_lds[d]:
+                        need = "/".join(
+                            b for b in (
+                                f"R{e['rbar']}" if e["rbar"] is not None else None,
+                                f"W{e['wbar']}" if e["wbar"] is not None else None,
+                            ) if b is not None
+                        ) or "Rx/Wx"
+                        violations.append(
+                            f"RD8_LDS_ADDR_WAR [{context}] insn#{idx}: overwrites LDS address R{d} "
+                            f"before waiting {need} from LDS at #{e['idx']} `{e['line']}` -> "
+                            f"`{stripped}` (RD8 Front T C7)"
+                        )
+                    del pending_lds[d]
+
+        if mnem == "LDS" or mnem.startswith("LDS."):
+            bm = _RD8_BRACKET_RE.search(body_nog)
+            if bm:
+                for reg_s in _RD8_GPR_RE.findall(bm.group(1)):
+                    ar = int(reg_s)
+                    pending_lds.setdefault(ar, []).append(
+                        {"idx": idx, "rbar": rbar, "wbar": wbar, "line": stripped}
+                    )
+
+        is_uncond_ctrl = (
+            (mnem in ("BRA", "BRA.U", "BRXU.U", "EXIT", "RET") and guard is None)
+            or mnem.startswith("BAR")
+        )
+        if is_uncond_ctrl:
+            prev_meta = None
+            pending_lds.clear()
+        else:
+            set_bars = {b for b in (rbar, wbar) if b is not None}
+            prev_meta = (idx, mnem, guard, set_bars, y_flag, stall, stripped)
+
+    if violations:
+        summary = "\n  ".join(violations[:8])
+        raise RuntimeError(
+            f"RD8 Scoreboard/DEPBAR/S2UR/WAR verification FAILED ({len(violations)} finding(s)):\n  {summary}"
+        )
+    return insns_audited
+
+
 def assemble_cubin(sass_lines, out_cubin, keep_sass=False):
-    """Assemble SASS lines with cubit and audit RD7 #024 RFC hazards + OPEX errors."""
-    from fused_blocks import verify_zero_write_snoop_rfc
-    verify_zero_write_snoop_rfc(sass_lines, context=os.path.basename(out_cubin))
+    """Assemble SASS lines with cubit and audit RD7 #024 RFC + RD8 scoreboard/WAR + OPEX errors."""
+    try:
+        from fused_blocks import verify_zero_write_snoop_rfc
+    except ImportError:
+        from .fused_blocks import verify_zero_write_snoop_rfc
+    ctx_name = os.path.basename(out_cubin)
+    verify_zero_write_snoop_rfc(sass_lines, context=ctx_name)
+    verify_rd8_scoreboard_and_war(sass_lines, context=ctx_name)
 
     cubit = find_cubit()
     table = find_table(cubit)
