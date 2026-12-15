@@ -107,9 +107,9 @@ _RD8_GPR_RE = re.compile(r"\bR(\d+)\b")
 
 
 def verify_rd8_scoreboard_and_war(lines, context="schedule"):
-    """Fail-closed RD8 Blackwell scoreboard, DEPBAR.LE, S2UR, and LDS_ADDR WAR verifier.
+    """Fail-closed RD8/RD9 Blackwell scoreboard, DEPBAR.LE, S2UR, LDS_ADDR WAR, and Y:S>=12 verifier.
 
-    Enforces four silicon-certified RD8 P0 soundness laws on scheduled SASS lines:
+    Enforces five silicon-certified RD8/RD9 P0 soundness laws on scheduled SASS lines:
       1. Universal `[Wx:Y:S01] -> [Bx]` (and `[Rx:Y:S01] -> [Bx]`) ban (Front U C12 / Front T C8):
          any scoreboard setter with `Y=1` and `S01` (exempting `LDGDEPBAR`) immediately followed
          by an instruction waiting on that same scoreboard silently corrupts 100% (`0%` pass)
@@ -121,6 +121,10 @@ def verify_rd8_scoreboard_and_war(lines, context="schedule"):
       4. Post-FIFO `LDS_ADDR` WAR ban (Front T C7): overwriting an `LDS` address GPR before
          waiting on that `LDS`'s read barrier `Rx` (or write barrier `Wx`) silently corrupts
          `320/320` (`100%`) behind slow MIO ops through `S12` on both SM120 and B300.
+      5. Universal Blackwell `[Y=1, S12..S15]` OPEX / silent stall-collapse ban (`RD9_Y1_STALL_GE12`,
+         RD9 Front V): any instruction with `yield_flag == True` (`Y`) and `stall >= 12` (`S12..S15`)
+         triggers Blackwell OPEX errors / silent stall collapse (`S12/S13 <= 1c`, `S14/S15 < 8c` at
+         `W=32`); unconditionally rejected fail-closed even without external `nvdisasm`.
 
     Raises RuntimeError (fail-closed) on any violation. Returns total SASS instructions audited.
     """
@@ -162,6 +166,15 @@ def verify_rd8_scoreboard_and_war(lines, context="schedule"):
         else:
             body_nog = body
         mnem = body_nog.split()[0].upper() if body_nog else ""
+
+        # Rule 5: Universal Blackwell [Y=1, S12..S15] OPEX / silent stall-collapse ban (RD9 Front V)
+        if y_flag and stall >= 12:
+            violations.append(
+                f"RD9_Y1_STALL_GE12 [{context}] insn#{idx}: "
+                f"yield flag Y with S{stall:02d} (>= S12) triggers Blackwell OPEX error / "
+                f"silent stall collapse (S12/S13 <= 1c, S14/S15 < 8c at W=32; use -:S{stall:02d} "
+                f"with Y=0; RD9 Front V): `{stripped}`"
+            )
 
         # Rule 1: Universal [Wx:Y:S01] / [Rx:Y:S01] -> [Bx] ban (exempting LDGDEPBAR)
         if prev_meta is not None:
@@ -249,13 +262,13 @@ def verify_rd8_scoreboard_and_war(lines, context="schedule"):
     if violations:
         summary = "\n  ".join(violations[:8])
         raise RuntimeError(
-            f"RD8 Scoreboard/DEPBAR/S2UR/WAR verification FAILED ({len(violations)} finding(s)):\n  {summary}"
+            f"RD8/RD9 Scoreboard/DEPBAR/S2UR/WAR/Y1-S12+ verification FAILED ({len(violations)} finding(s)):\n  {summary}"
         )
     return insns_audited
 
 
 def assemble_cubin(sass_lines, out_cubin, keep_sass=False):
-    """Assemble SASS lines with cubit and audit RD7 #024 RFC + RD8 scoreboard/WAR + OPEX errors."""
+    """Assemble SASS lines with cubit and audit RD7 #024 RFC + RD8/RD9 scoreboard/WAR/Y1-S12+ + OPEX errors."""
     try:
         from fused_blocks import verify_zero_write_snoop_rfc
     except ImportError:
