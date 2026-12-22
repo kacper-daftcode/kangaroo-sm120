@@ -2,6 +2,12 @@
 // Lightweight PCI-Bus-ID-matched NVML telemetry sampler (dlopen, zero link dependency).
 // Samples SM clock (MHz), board power (W), and GPU temperature (C) on a 20 ms
 // background thread during the timed steady-state window without disturbing CUDA streams.
+//
+// Portability note (RD10 Front Z — dual-die B300 sm_103a): this sampler intentionally does NOT
+// poll nvmlDeviceGetUtilizationRates().memory (`utilization.memory`); on dual-die B300 (76+72 SMs),
+// NVML `utilization.memory` polls strictly the 76-SM Die_B and reads 0.0% even when Die_A is 100%
+// saturated (3,609 GB/s), and jumps UPWARD on sub-32B HBM3e ECC-RMW writes. Never gate B300 idle
+// detection or bandwidth sanity checks on NVML memory utilization.
 #include <atomic>
 #include <chrono>
 #include <cstdio>

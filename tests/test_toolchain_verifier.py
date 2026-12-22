@@ -228,3 +228,192 @@ def test_rd8_predicated_rfc_reuse_d8_diagnostic() -> None:
     warns = fb.check_predicated_rfc_reuse_d8(sass)
     assert len(warns) == 1
     assert "RD8_PRED_RFC_REUSE_D8" in warns[0]
+
+
+# ---------------------------------------------------------------------------
+# 8. RD10 P0 CCTL.E.RML2 dirty-write silent-obliteration ban
+# ---------------------------------------------------------------------------
+def test_rd10_cctl_rml2_rejected_fail_closed() -> None:
+    sass = [
+        "    [B------:R-:W-:-:S02] CCTL.E.RML2 [R4.64] ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD10_CCTL_RML2_DIRTY_DISCARD"):
+        tc.verify_rd8_scoreboard_and_war(sass)
+    # Explicit opt-in allowlist for verified 128B-aligned dead scratch
+    assert tc.verify_rd8_scoreboard_and_war(sass, allow_cctl_rml2=True) == 2
+
+
+def test_rd10_cctl_ivall_not_flagged_as_rml2() -> None:
+    sass = [
+        "    [B------:R-:W-:-:S04] CCTL.IVALL ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(sass) == 2
+
+
+# ---------------------------------------------------------------------------
+# 9. RD11 P0 54-op SB0..SB5 cap (54 allowed, 55 fail-closed)
+# ---------------------------------------------------------------------------
+def test_rd11_sb_54_allowed_and_55_rejected_fail_closed() -> None:
+    body_54 = [
+        f"    [B------:R-:W5:-:S02] LDG.E.128 R4, [R2.64+0x{i * 16:x}] ;"
+        for i in range(54)
+    ] + ["    [B-----5:R-:W-:-:S05] EXIT ;"]
+    assert tc.verify_rd8_scoreboard_and_war(body_54) == 55
+
+    body_55 = [
+        f"    [B------:R-:W5:-:S02] LDG.E.128 R4, [R2.64+0x{i * 16:x}] ;"
+        for i in range(55)
+    ] + ["    [B-----5:R-:W-:-:S05] EXIT ;"]
+    with pytest.raises(RuntimeError, match="RD11_SB_OVERFLOW_54"):
+        tc.verify_rd8_scoreboard_and_war(body_55)
+
+
+def test_rd11_sb_striped_w4_w5_64_ops_allowed() -> None:
+    striped = [
+        f"    [B------:R-:W{4 + (i & 1)}:-:S02] LDG.E.128 R4, [R2.64+0x{i * 16:x}] ;"
+        for i in range(64)
+    ] + ["    [B----45:R-:W-:-:S05] EXIT ;"]
+    assert tc.verify_rd8_scoreboard_and_war(striped) == 65
+
+
+# ---------------------------------------------------------------------------
+# 10. RD10 P0 UMEMSETS URZ-only & FENCE.VIEW.ASYNC.S guards
+# ---------------------------------------------------------------------------
+def test_rd10_umemsets_non_urz_rejected_fail_closed() -> None:
+    sass = [
+        "    [B------:R-:W-:-:S02] UMEMSETS.64 [UR4], UR6, UR8 ;",
+        "    [B------:R-:W-:-:S02] FENCE.VIEW.ASYNC.S ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD10_UMEMSETS_NON_URZ"):
+        tc.verify_rd8_scoreboard_and_war(sass)
+
+
+def test_rd10_umemsets_missing_fence_view_rejected_and_fenced_allowed() -> None:
+    bad = [
+        "    [B------:R-:W-:-:S02] UMEMSETS.64 [UR4], URZ, UR8 ;",
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x0 ;",
+        "    [B------:R-:W0:-:S02] LDS.128 R4, [R10] ;",
+        "    [B0-----:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD10_UMEMSETS_NO_FENCE_VIEW"):
+        tc.verify_rd8_scoreboard_and_war(bad)
+
+    good = [
+        "    [B------:R-:W-:-:S02] UMEMSETS.64 [UR4], URZ, UR8 ;",
+        "    [B------:R-:W-:-:S02] FENCE.VIEW.ASYNC.S ;",
+        "    [B------:R-:W0:-:S02] LDS.128 R4, [R10] ;",
+        "    [B0-----:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(good) == 4
+
+
+# ---------------------------------------------------------------------------
+# 11. RD10/RD11 P0 UFHADD/UFHFMA .FTZ/.FMZ & Trap 715 guards
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("insn", [
+    "UFHADD.FTZ UR4, UR5, UR6 ;",
+    "UFHADD.FMZ UR4, UR5, UR6 ;",
+    "UFHFMA.FTZ UR4, UR5, UR6, UR7 ;",
+    "UFHFMA.FMZ UR4, UR5, UR6, UR7 ;",
+])
+def test_rd10_ufh_ftz_fmz_trap715_rejected(insn: str) -> None:
+    sass = [f"    [B------:R-:W-:-:S04] {insn}"]
+    with pytest.raises(RuntimeError, match="RD10_UFH_FTZ_FMZ_TRAP715"):
+        tc.verify_rd8_scoreboard_and_war(sass)
+
+
+def test_rd10_ufh_clean_and_uf2fp_urz_rules() -> None:
+    ok = [
+        "    [B------:R-:W-:-:S04] UFHADD.BF16 UR4, UR5, UR6 ;",
+        "    [B------:R-:W-:-:S04] UFHFMA.F16 UR4, UR5, UR6, UR7 ;",
+        "    [B------:R-:W-:-:S04] UF2FP.F16.F32.PACK_AB UR4, UR5, UR6, URZ ;",
+        "    [B------:R-:W-:-:S04] UF2FP.BF16.F32.MERGE_C UR4, URZ, UR6, UR7 ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok) == 4
+
+    bad_pack = ["    [B------:R-:W-:-:S04] UF2FP.F16.F32.PACK_AB UR4, UR5, UR6, UR7 ;"]
+    with pytest.raises(RuntimeError, match="RD10_UF2FP_TRAP715"):
+        tc.verify_rd8_scoreboard_and_war(bad_pack)
+
+    bad_merge = ["    [B------:R-:W-:-:S04] UF2FP.F16.F32.MERGE_C UR4, UR5, UR6, UR7 ;"]
+    with pytest.raises(RuntimeError, match="RD10_UF2FP_TRAP715"):
+        tc.verify_rd8_scoreboard_and_war(bad_merge)
+
+
+@pytest.mark.parametrize("insn", [
+    "UTCATOMSWS.FIND_AND_SET.ALIGN UR4, [R6], UR8 ;",
+    "CREDUX.MAX.F32 UR4, R6 ;",
+    "FFMA2 R4, R6, R8, R10 ;",
+    "MUFU.EX2.F16X2 R4, R6 ;",
+])
+def test_rd10_rd11_sm120_trap715_opcodes_rejected(insn: str) -> None:
+    sass = [f"    [B------:R-:W-:-:S04] {insn}"]
+    with pytest.raises(RuntimeError, match="RD10_SM120_TRAP715"):
+        tc.verify_rd8_scoreboard_and_war(sass)
+
+
+# ---------------------------------------------------------------------------
+# 12. RD11/RD12 B300 portability checks (BAR.SYNC >= S08, BRA >= S04, Traps, STSM.x4)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("stall", [1, 6, 7])
+def test_rd11_b300_bar_defer_lt8_rejected(stall: int) -> None:
+    sass = [
+        f"    [B------:R-:W-:Y:S{stall:02d}] BAR.SYNC.DEFER_BLOCKING 0x0 ;",
+        "    [B------:R-:W-:-:S02] MEMBAR.SC.CTA ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD11_B300_BAR_DEFER_STALL_LT8"):
+        tc.verify_b300_portability(sass)
+
+
+def test_rd11_b300_bar_defer_s08_and_bra_s04_allowed() -> None:
+    sass = [
+        "    [B------:R-:W-:Y:S08] BAR.SYNC.DEFER_BLOCKING 0x0 ;",
+        "    [B------:R-:W-:-:S02] MEMBAR.SC.CTA ;",
+        "    [B------:R-:W-:Y:S04] @P0 BRA L_loop ;",
+        "    [B------:R-:W-:Y:S05] BRA.U L_done ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_b300_portability(sass) == 5
+
+
+@pytest.mark.parametrize("stall", [1, 2, 3])
+def test_rd11_b300_bra_lt4_rejected(stall: int) -> None:
+    sass = [f"    [B------:R-:W-:Y:S{stall:02d}] BRA.U L_loop ;"]
+    with pytest.raises(RuntimeError, match="RD11_B300_BRA_STALL_LT4"):
+        tc.verify_b300_portability(sass)
+
+
+def test_rd10_rd11_b300_trap715_ufpu_and_packed_mufu() -> None:
+    with pytest.raises(RuntimeError, match="RD10_B300_SM120_UFPU_TRAP715"):
+        tc.verify_b300_portability(["    [B------:R-:W-:-:S04] UFFMA UR4, UR5, UR6, UR7 ;"])
+    with pytest.raises(RuntimeError, match="RD11_B300_MUFU_PACKED_TRAP715"):
+        tc.verify_b300_portability(["    [B------:R-:W-:-:S04] MUFU.TANH.BF16X2 R4, R6 ;"])
+    # Packed EX2 is LIVE on B300
+    assert tc.verify_b300_portability(["    [B------:R-:W-:-:S04] MUFU.EX2.BF16X2 R4, R6 ;"]) == 1
+
+
+def test_rd12_b300_smem_portability_warnings() -> None:
+    sass = [
+        "    [B------:R0:W-:-:S04] STSM.16.M88.4 [R10], R4 ;",
+        "    [B------:R0:W-:-:S04] STSM.16.M88.4 [R10+0x10], R8 ;",
+        "    [B------:R-:W0:-:S04] ATOMS.CAST.SPIN.64 R4, [R12], R6 ;",
+    ]
+    warns = tc.check_rd12_b300_smem_portability_warnings(sass)
+    assert any("RD12_B300_STSM4_THROTTLE" in w for w in warns)
+    assert any("RD12_ATOMS_CAST_SPIN" in w for w in warns)
+
+
+def test_assemble_cubin_fails_closed_before_cubit_on_rd10_cctl_rml2(tmp_path: Path) -> None:
+    sass = [
+        ".entry rd10_assemble_guard",
+        "    [B------:R-:W-:-:S02] CCTL.E.RML2 [R4.64] ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+        ".endentry",
+    ]
+    with pytest.raises(RuntimeError, match="RD10_CCTL_RML2_DIRTY_DISCARD"):
+        tc.assemble_cubin(sass, str(tmp_path / "should_not_exist.cubin"))
+    assert not (tmp_path / "should_not_exist.cubin").exists()

@@ -494,7 +494,11 @@ def verify_zero_write_snoop_rfc(sch_lines, context="schedule", warn_predicated_d
         (MOV, FADD, FFMA, IADD3, IMAD, IMAD.WIDE, LDS, LDG, SHFL, MUFU, self-overwriting .reuse).
       - A .reuse + Y=1 (hi[45]=1) entry on (slot, r%2) remains live until EITHER:
           (a) a DIFFERENT register r' != r with r'%2 == r%2 is read on the same slot (read-eviction), OR
-          (b) any instruction executes with Y=0 (hi[45]=0, flag `-`), flushing all 6 entries (predicate-blind).
+          (b) any instruction executes with Y=0 (hi[45]=0, flag `-`), flushing all 6 entries unconditionally
+              across S01..S05 (RD11 Front BB: verified by W=1 iso-IPC NVML +65..+132 pJ_dyn SM120 / +98.8 pJ_dyn B300).
+      - Multi-warp SMSP sharing (W >= 2, RD11 Front BB): the 6-entry RFC is shared per SMSP and indexed by
+        `(Slot in {Ra,Rb,Rc}, Bank in {Even,Odd})`, so Warp B non-.reuse reads to `(s, b)` evict Warp A's `(s, b)`
+        while opposite-bank or Slot-C reads preserve 100%.
       - Overwriting `r` on ANY pipe marks the RFC entry dirty; any subsequent read of `r` on `slot`
         (especially at S >= 6 or self-overwriting .reuse) silently returns stale pre-write data!
       - Conditionally predicated ops (`@P`/`@!P`): >= 1/32 lanes allocates all 32 lanes (conservatively
