@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import warnings
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KERNEL_B_BASE = os.path.join(REPO_ROOT, "sass", "kernelB_base.sass")
@@ -122,6 +123,139 @@ _RD11_B300_MUFU_NON_EX2_OPS = frozenset({
     "COS", "SIN", "LG2", "RCP", "RSQ", "SQRT", "TANH",
 })
 _RD11_SB_MAX_PENDING = 54
+_RD13_3WG_CTAPOOL_MAX_REGS = 504
+_RD13_UDP_ALU_CONSUMERS = frozenset({
+    "UIADD3", "ULOP3", "ULEA", "UIMAD", "USHF", "USEL", "UPRMT", "UISETP", "UFLO",
+})
+_RD13_NO_GPR_DST_OPS = frozenset({
+    "STS", "STG", "STL", "ST", "STSM", "STTM", "UTMASTG", "UTMAREDG", "UTMALDG",
+    "UBLKCP", "UBLKRED", "UTCHMMA", "UTCQMMA", "UTCOMMA", "UTCMMA", "UTCBAR",
+    "UTCCOMMIT", "UTCCP", "BRA", "BRX", "BRXU", "CALL", "RET", "EXIT", "BAR",
+    "SYNCS", "MEMBAR", "FENCE", "CCTL", "NOP", "ERRBAR", "CGAERRBAR", "DEPBAR",
+    "ACQBULK", "PREEXIT", "BSYNC", "BSSY", "WARPSYNC", "NANOSLEEP", "YIELD",
+    "RED", "REDG", "USETMAXREG", "SETMAXNREG", "PLOP3", "HSETP2", "UTMAPF",
+})
+_RD13_PRED_TOK_RE = re.compile(r"^!?U?(?:P\d+|PT)$", re.IGNORECASE)
+_RD13_GPR_TOK_RE = re.compile(r"^[~|-]*(R\d+)(?:\.[A-Za-z0-9_]+)*\|?$")
+_RD13_UR_TOK_RE = re.compile(r"^[~|-]*(UR\d+)(?:\.[A-Za-z0-9_]+)*\|?$", re.IGNORECASE)
+_RD13_INT_IMM_RE = re.compile(r"^(-?0x[0-9a-fA-F]+|-?\d+)$")
+
+
+def _parse_int_imm(tok):
+    t = tok.strip()
+    if _RD13_INT_IMM_RE.fullmatch(t):
+        return int(t, 0)
+    return None
+
+
+def _parse_gpr_srcs_and_dsts_rd13(base_op, mods, operands):
+    """Extract `(dst_gprs, src_gprs)` as integer register numbers for RD13 CS2R.64 RAW tracking."""
+    if not operands:
+        return set(), set()
+    has_gpr_dst = not (
+        base_op in _RD13_NO_GPR_DST_OPS
+        or base_op.endswith("SETP")
+        or (base_op.startswith("U") and base_op != "UR2R")
+    )
+    i = 0
+    while i < len(operands) and _RD13_PRED_TOK_RE.match(operands[i]):
+        i += 1
+    dsts = set()
+    src_start = i
+    if has_gpr_dst and i < len(operands):
+        dm = _RD13_GPR_TOK_RE.match(operands[i])
+        if dm and dm.group(1) != "RZ":
+            rn = int(dm.group(1)[1:])
+            if bool(mods & {"128", "U128", "B128"}):
+                w = 4
+            elif (
+                base_op in ("FFMA2", "FMUL2", "FADD2")
+                or "WIDE" in mods
+                or bool(mods & {"64", "U64", "B64"})
+                or (base_op == "CS2R" and "32" not in mods)
+            ):
+                w = 2
+            else:
+                w = 1
+            for off in range(w):
+                dsts.add(rn + off)
+            src_start = i + 1
+    srcs = set()
+    for tok in operands[src_start:]:
+        for rm in re.finditer(r"(?<![A-Za-z0-9_])R(\d+)(?:\.(64))?\b", tok):
+            rn = int(rm.group(1))
+            srcs.add(rn)
+            if rm.group(2) == "64":
+                srcs.add(rn + 1)
+        if base_op in ("STS", "STG", "STL", "ST") and "[" not in tok:
+            sm = _RD13_GPR_TOK_RE.match(tok)
+            if sm and sm.group(1) != "RZ":
+                rn = int(sm.group(1)[1:])
+                w = 4 if bool(mods & {"128", "U128", "B128", "256"}) else (2 if bool(mods & {"64", "U64", "B64"}) else 1)
+                for off in range(w):
+                    srcs.add(rn + off)
+    return dsts, srcs
+
+
+def _parse_ur_srcs_and_dsts_rd13(base_op, mods, operands):
+    """Extract `(dst_urs, src_urs)` as integer uniform register numbers for RD13 CS2UR RAW tracking."""
+    if not operands:
+        return set(), set()
+    has_ur_dst = (
+        base_op in ("UMOV", "R2UR", "S2UR", "CS2UR", "LDCU", "ULDC", "CREDUX")
+        or (base_op in _RD13_UDP_ALU_CONSUMERS and not base_op.endswith("SETP"))
+    )
+    i = 0
+    while i < len(operands) and _RD13_PRED_TOK_RE.match(operands[i]):
+        i += 1
+    dsts = set()
+    src_start = i
+    if has_ur_dst and i < len(operands):
+        dm = _RD13_UR_TOK_RE.match(operands[i])
+        if dm and dm.group(1).upper() != "URZ":
+            un = int(dm.group(1)[2:])
+            if bool(mods & {"128", "U128", "B128"}):
+                w = 4
+            elif bool(mods & {"64", "U64", "B64"}) or (base_op == "CS2UR" and "32" not in mods):
+                w = 2
+            else:
+                w = 1
+            for off in range(w):
+                dsts.add(un + off)
+            src_start = i + 1
+    srcs = set()
+    for tok in operands[src_start:]:
+        for um in re.finditer(r"(?<![A-Za-z0-9_])UR(\d+)(?:\.(64))?\b", tok, re.IGNORECASE):
+            un = int(um.group(1))
+            srcs.add(un)
+            if um.group(2) == "64":
+                srcs.add(un + 1)
+    return dsts, srcs
+
+
+def _parse_bar_id_and_count_rd13(mnem, operands):
+    """Return `(bar_id, has_explicit_count)` for `BAR.SYNC*` / `BAR.RED*` instructions."""
+    parts = mnem.split(".")
+    if not parts or parts[0] != "BAR" or len(parts) < 2:
+        return None, False
+    sub = parts[1]
+    if sub == "SYNC":
+        if not operands:
+            return None, False
+        return _parse_int_imm(operands[0]), (len(operands) >= 2)
+    if sub == "RED":
+        idx = 0
+        while idx < len(operands) and (
+            _RD13_GPR_TOK_RE.match(operands[idx])
+            or operands[idx].upper() == "RZ"
+            or _RD13_PRED_TOK_RE.match(operands[idx])
+        ):
+            idx += 1
+        bar_id = _parse_int_imm(operands[idx]) if idx < len(operands) else None
+        rem = operands[idx + 1 :]
+        count_toks = [t for t in rem if not _RD13_PRED_TOK_RE.match(t)]
+        return bar_id, (len(count_toks) >= 1)
+    return None, False
 
 
 def _split_operands(body_nog):
@@ -145,8 +279,9 @@ def verify_rd8_scoreboard_and_war(
     *,
     target_arch="sm_120a",
     allow_cctl_rml2=False,
+    strict_usetmaxnreg_spin=False,
 ):
-    """Fail-closed RD8/RD9/RD10/RD11/RD12 Blackwell SASS soundness & portability verifier.
+    """Fail-closed RD8-RD13 Blackwell SASS soundness & portability verifier.
 
     Enforces silicon-certified P0 soundness laws on scheduled SASS lines:
       1. Universal `[Wx:Y:S01] -> [Bx]` (and `[Rx:Y:S01] -> [Bx]`) ban (RD8 Front U C12 / Front T C8).
@@ -162,18 +297,29 @@ def verify_rd8_scoreboard_and_war(
          and mandatory `FENCE.VIEW.ASYNC.S` before SMEM/async consumers (`RD10_UMEMSETS_NO_FENCE_VIEW`).
       9. Architecture Trap `715` guards:
          - SM120 (`sm_120a`): `UFHADD`/`UFHFMA` `.FTZ`/`.FMZ` (`RD10_UFH_FTZ_FMZ_TRAP715`), `UF2FP` non-`URZ`
-           unused operand or `.TF32` (`RD10_UF2FP_TRAP715`), `UTCATOMSWS`/`CREDUX`/`VIADDMNMX`/`FMNMX3`/`FFMA2`
-           and `MUFU.*.F16x2` (`RD10_SM120_TRAP715`).
+           unused operand or `.TF32` (`RD10_UF2FP_TRAP715`), `UTCATOMSWS`/`CREDUX`/`VIADDMNMX`/`FMNMX3`/`FFMA2`,
+           `MUFU.*.F16x2` (`RD10_SM120_TRAP715`), and `UTMALDG.3D.W128` (`RD13_SM120_W128_TRAP715`, while
+           whitelisting live SM120 `UTMASTG.2D.SCATTER4` & `UTMAPF.L2.2D.GATHER4`!).
          - B300 (`sm_103a`): 17 SM120 consumer UFPU/SIMD opcodes (`RD10_B300_SM120_UFPU_TRAP715`), `UF2FP`
-           non-`URZ` unused operand (`RD10_UF2FP_TRAP715`), and 14 non-`EX2` packed `MUFU.{F16x2,BF16x2}`
-           (`RD11_B300_MUFU_PACKED_TRAP715`).
+           non-`URZ` unused operand (`RD10_UF2FP_TRAP715`), 14 non-`EX2` packed `MUFU.{F16x2,BF16x2}`
+           (`RD11_B300_MUFU_PACKED_TRAP715`), and `CS2UR` absent opcode (`RD13_B300_CS2UR_ABSENT_TRAP`).
      10. B300 portability checks (`target_arch="sm_103a"`):
          - `BAR.SYNC.DEFER_BLOCKING` requires `stall >= 8` (`RD11_B300_BAR_DEFER_STALL_LT8`; even
            `[Y:S01] + MEMBAR.SC.CTA` bypasses `8,101c` on B300!). On SM120 requires `stall >= 6`.
          - `BRA` / `BRA.U` requires `stall >= 4` (`RD11_B300_BRA_STALL_LT4`; `S01..S03` triggers B300
            wrong-path speculative fetch `+3.00c` diagonal `0x40/0x50/0x60` cliff & `+141.3%` `pJ_dyn`!).
+     11. RD13 Wave-9 P0 special-register, barrier, `USETMAXREG` & TMA guards:
+         - `RD13_CS2R64_STALL_LT6`: symmetric `lo=6 / hi=6` stall floor after 64-bit `CS2R` (no `.32`)
+           to any reader of `Rd` OR `Rd+1` on BOTH SM120 & B300 (`S=1..5` reads STALE on both halves!).
+         - `RD13_CS2UR_NON_ALU_STALL_LT6` / `RD13_CS2UR_ALU_STALL_LT4` (SM120): symmetric `UR_lo == UR_hi`
+           requires `S >= 6` into `UMOV`/`MOV R,UR` (STALE at `S=4,5`!) and `S >= 4` into UDP ALU `UIADD3`.
+         - `RD13_BAR0_PARTIAL_COUNT_TRAP715`: mixed partial-count `BAR 0, <count>` + full-CTA `BAR 0`
+           in the same kernel traps `715` on SM120 & B300 (reserve `BAR 0` for `__syncthreads()`, use `BAR 1..15`).
+         - `RD13_3WG_CTAPOOL_504_CAP`: 3-WG `USETMAXREG` sums `> 504` (`3x168`) deadlock `TRY_ALLOC`.
+         - `RD13_USETMAXREG_UNGATED_SPIN`: emits `RuntimeWarning` (or fails closed when
+           `strict_usetmaxnreg_spin=True`) on ungated `USETMAXREG.TRY_ALLOC` spin-wait (`+21-44 W` leak).
 
-    Raises RuntimeError (fail-closed) on any violation. Returns total SASS instructions audited.
+    Raises RuntimeError (fail-closed) on any P0 violation. Returns total SASS instructions audited.
     """
     try:
         from fused_blocks import _parse_rfc_insn
@@ -184,6 +330,7 @@ def verify_rd8_scoreboard_and_war(
     is_b300 = arch_norm in ("sm_103a", "sm_103", "sm_100a", "sm_100", "b300")
 
     violations = []
+    spin_warnings = []
     insns_audited = 0
     prev_meta = None  # (idx, mnem, guard, set_bars, y_flag, stall, line_stripped)
     pending_lds = {}  # addr_reg -> list[dict(idx, rbar, wbar, line)]
@@ -191,15 +338,58 @@ def verify_rd8_scoreboard_and_war(
     dirty_umemsets_idx = None
     dirty_umemsets_line = None
 
+    # RD13 per-entry & per-BB trackers
+    cs2r64_defs = {}  # reg_num -> (prod_idx, accum_stall, "lo"|"hi", prod_line)
+    cs2ur_defs = {}   # ur_num  -> (prod_idx, accum_stall, "lo"|"hi", prod_line)
+    bar0_full_idx = None
+    bar0_partial_hits = []  # list[(idx, stripped)]
+    saw_pc_gate = False
+    saw_bar0_before_umr = False
+    umr_role_counts = []  # list[(idx, count, stripped)]
+
+    def _finalize_entry():
+        nonlocal bar0_full_idx, bar0_partial_hits, umr_role_counts
+        if bar0_full_idx is not None and bar0_partial_hits:
+            for b_idx, b_line in bar0_partial_hits:
+                violations.append(
+                    f"RD13_BAR0_PARTIAL_COUNT_TRAP715 [{context}] insn#{b_idx}: "
+                    f"mixed partial-count BAR 0 `{b_line}` and full-CTA BAR 0 (at #{bar0_full_idx}) "
+                    f"in same kernel traps CUDA_ERROR_ILLEGAL_INSTRUCTION (Trap 715) on SM120 & B300 "
+                    f"(reserve BAR 0 for __syncthreads(), use BAR 1..15 for subgroups; RD13 II-9)"
+                )
+        if len(umr_role_counts) == 3:
+            tot = sum(c for _, c, _ in umr_role_counts)
+            if tot > _RD13_3WG_CTAPOOL_MAX_REGS:
+                u_idx, _, u_line = umr_role_counts[-1]
+                sums = "+".join(str(c) for _, c, _ in umr_role_counts)
+                violations.append(
+                    f"RD13_3WG_CTAPOOL_504_CAP [{context}] insn#{u_idx}: "
+                    f"3-WG USETMAXREG sum {sums} = {tot} > {_RD13_3WG_CTAPOOL_MAX_REGS} (3x168 hard "
+                    f"Blackwell 3-WG CTAPOOL ceiling; deadlocks TRY_ALLOC forever; RD13 II-6): `{u_line}`"
+                )
+        bar0_full_idx = None
+        bar0_partial_hits = []
+        umr_role_counts = []
+
     for idx, line in enumerate(lines):
         stripped = line.strip()
         if stripped.startswith((".entry", ".endentry")):
+            _finalize_entry()
             prev_meta = None
             pending_lds.clear()
             pending_sb = [0] * 6
             dirty_umemsets_idx = None
             dirty_umemsets_line = None
+            cs2r64_defs.clear()
+            cs2ur_defs.clear()
+            saw_pc_gate = False
+            saw_bar0_before_umr = False
             continue
+
+        # Reset intra-BB stall trackers on branch target labels
+        if re.match(r"^[A-Za-z_.][A-Za-z0-9_.$]*:\s*(?:\[|$)", stripped):
+            cs2r64_defs.clear()
+            cs2ur_defs.clear()
 
         m = _RD8_CTRL_RE.search(line)
         if not m:
@@ -328,6 +518,14 @@ def verify_rd8_scoreboard_and_war(
                     f"RD10_SM120_TRAP715 [{context}] insn#{idx}: "
                     f"{mnem} (packed MUFU.*.F16x2) throws Trap 715 on SM120 (RD11 Front CC): `{stripped}`"
                 )
+            elif base_op == "UTMALDG" and "W128" in mods:
+                # RD13 HH-SM120-1d: UTMALDG.3D.W128 (0x3b4, bit 82=0) decodes as INVALID2 -> Trap 715!
+                # Note: UTMASTG.2D.SCATTER4 (0x3b5, bit 83=1) & UTMAPF.L2.2D.GATHER4 (0x5b8, bit 84=1) are LIVE on SM120!
+                violations.append(
+                    f"RD13_SM120_W128_TRAP715 [{context}] insn#{idx}: "
+                    f"{mnem} (UTMALDG.3D.W128, bit 82=0) decodes as INVALID2 and traps "
+                    f"CUDA_ERROR_ILLEGAL_INSTRUCTION (Trap 715) on SM120 (B300-only; RD13 HH-SM120-1d): `{stripped}`"
+                )
         else:
             if base_op in _RD10_B300_SM120_UFPU_TRAP715_BASES:
                 violations.append(
@@ -341,6 +539,140 @@ def verify_rd8_scoreboard_and_war(
                     f"{mnem} throws Trap 715 on B300 (only packed MUFU.EX2.{{F16x2,BF16x2}} are live; "
                     f"RD11 Front CC): `{stripped}`"
                 )
+            elif base_op == "CS2UR":
+                violations.append(
+                    f"RD13_B300_CS2UR_ABSENT_TRAP [{context}] insn#{idx}: "
+                    f"{mnem} (0x8cb) is SM120-only and ABSENT from B300 (sm_103a) ISA -> Trap 715 "
+                    f"(use CS2R.32/CS2R.64 at 2.000 wops/cy/SM; RD13 II-11): `{stripped}`"
+                )
+
+        # Rule 11a (RD13 P0): CS2R.64 symmetric lo=6 / hi=6 stall floor (BOTH SM120 & B300!)
+        if base_op in ("BAR", "BSYNC"):
+            cs2r64_defs.clear()
+            cs2ur_defs.clear()
+        else:
+            rd13_dsts, rd13_srcs = _parse_gpr_srcs_and_dsts_rd13(base_op, mods, operands)
+            if cs2r64_defs and rd13_srcs:
+                for sr in sorted(rd13_srcs):
+                    if sr in cs2r64_defs:
+                        p_idx, acc_st, half_tag, p_line = cs2r64_defs[sr]
+                        if acc_st < 6:
+                            violations.append(
+                                f"RD13_CS2R64_STALL_LT6 [{context}] insn#{p_idx}->#{idx}: "
+                                f"{mnem} reads 64-bit CS2R {half_tag} half R{sr} after {acc_st}c (< 6c floor; "
+                                f"CS2R.64 is symmetric lo=6/hi=6 on SM120 & B300 — both Rd & Rd+1 read STALE "
+                                f"at S=1..5; RD13 JJ-14/II-13): `{p_line}` -> `{stripped}`"
+                            )
+            for dg in rd13_dsts:
+                cs2r64_defs.pop(dg, None)
+            if base_op == "CS2R" and "32" not in mods and operands:
+                dm_c = _RD13_GPR_TOK_RE.match(operands[0])
+                if dm_c and dm_c.group(1) != "RZ":
+                    rn_c = int(dm_c.group(1)[1:])
+                    cs2r64_defs[rn_c] = (idx, 0, "lo", stripped)
+                    cs2r64_defs[rn_c + 1] = (idx, 0, "hi", stripped)
+
+            # Rule 11b (RD13 P0 SM120): CS2UR.32/64 consumer-pipe-dependent latency (UIADD3 >= 4c, UMOV/MOV R,UR >= 6c!)
+            ur_dsts, ur_srcs = _parse_ur_srcs_and_dsts_rd13(base_op, mods, operands)
+            if (not is_b300) and cs2ur_defs and ur_srcs:
+                is_udp_alu = base_op in _RD13_UDP_ALU_CONSUMERS
+                req_st = 4 if is_udp_alu else 6
+                err_code = "RD13_CS2UR_ALU_STALL_LT4" if is_udp_alu else "RD13_CS2UR_NON_ALU_STALL_LT6"
+                for us in sorted(ur_srcs):
+                    if us in cs2ur_defs:
+                        p_idx, acc_st, half_tag, p_line = cs2ur_defs[us]
+                        if acc_st < req_st:
+                            violations.append(
+                                f"{err_code} [{context}] insn#{p_idx}->#{idx}: "
+                                f"{mnem} reads CS2UR {half_tag} half UR{us} after {acc_st}c (< {req_st}c floor; "
+                                f"SM120 CS2UR.32/64 is symmetric 4c into UDP ALU UIADD3, but reads STALE at "
+                                f"S=4,5 -> requires S >= 6 into UMOV/MOV R,UR; RD13 JJ-14): `{p_line}` -> `{stripped}`"
+                            )
+            for du in ur_dsts:
+                cs2ur_defs.pop(du, None)
+            if (not is_b300) and base_op == "CS2UR" and operands:
+                dm_u = _RD13_UR_TOK_RE.match(operands[0])
+                if dm_u and dm_u.group(1).upper() != "URZ":
+                    un_c = int(dm_u.group(1)[2:])
+                    cs2ur_defs[un_c] = (idx, 0, "lo", stripped)
+                    if "32" not in mods:
+                        cs2ur_defs[un_c + 1] = (idx, 0, "hi", stripped)
+
+            step_st = max(1, stall)
+            if cs2r64_defs:
+                cs2r64_defs = {
+                    rk: (pi, ast + step_st, ht, pl)
+                    for rk, (pi, ast, ht, pl) in cs2r64_defs.items()
+                    if (ast + step_st) < 6
+                }
+            if cs2ur_defs:
+                cs2ur_defs = {
+                    uk: (pi, ast + step_st, ht, pl)
+                    for uk, (pi, ast, ht, pl) in cs2ur_defs.items()
+                    if (ast + step_st) < 6
+                }
+
+        # Rule 11c (RD13 P0): BAR 0 partial-count Trap 715 & producer-consumer barrier gate tracking
+        if base_op == "BAR":
+            bar_id, has_cnt = _parse_bar_id_and_count_rd13(mnem, operands)
+            if bar_id == 0:
+                if has_cnt:
+                    bar0_partial_hits.append((idx, stripped))
+                else:
+                    if bar0_full_idx is None:
+                        bar0_full_idx = idx
+                    saw_pc_gate = False
+                    saw_bar0_before_umr = True
+            elif bar_id is not None and bar_id != 0:
+                saw_pc_gate = True
+                saw_bar0_before_umr = False
+            elif mnem.startswith(("BAR.ARV", "BAR.ARRIVE")):
+                bid_arv = _parse_int_imm(operands[0]) if operands else None
+                if bid_arv is not None and bid_arv != 0:
+                    saw_pc_gate = True
+                    saw_bar0_before_umr = False
+        elif base_op == "SYNCS":
+            saw_pc_gate = True
+            saw_bar0_before_umr = False
+
+        # Rule 11d (RD13 P0): 3-WG CTAPOOL = 504 cap & ungated USETMAXREG.TRY_ALLOC spin warning
+        if base_op == "USETMAXREG":
+            reg_imm = None
+            has_up = False
+            for tok in operands:
+                if re.fullmatch(r"UP\d+", tok.upper()):
+                    has_up = True
+                iv = _parse_int_imm(tok)
+                if iv is not None:
+                    reg_imm = iv
+            if reg_imm is not None and reg_imm > 0:
+                umr_role_counts.append((idx, reg_imm, stripped))
+            is_try_alloc = ("TRY_ALLOC" in mnem) or ("ALLOC" in mods and "DEALLOC" not in mods)
+            if is_try_alloc:
+                has_spin_bra = False
+                seen_ahead = 0
+                for nxt in lines[idx + 1 :]:
+                    nm = _RD8_CTRL_RE.search(nxt)
+                    if not nm:
+                        continue
+                    seen_ahead += 1
+                    nb = nm.group(6).strip().upper()
+                    if "BRA" in nb and ("!UP" in nb or "@!UP" in nb):
+                        has_spin_bra = True
+                        break
+                    if seen_ahead >= 4:
+                        break
+                if (has_spin_bra or has_up or saw_bar0_before_umr) and not saw_pc_gate:
+                    msg = (
+                        f"RD13_USETMAXREG_UNGATED_SPIN [{context}] insn#{idx}: "
+                        f"ungated {mnem} spin-wait without preceding non-0 BAR/SYNCS gate leaks "
+                        f"+32.5-44.1 W (SM120) / +21.1-29.6 W (B300); cure via producer bar.arrive / "
+                        f"consumer bar.sync (BAR 1..15; RD13 JJ-12/II-8): `{stripped}`"
+                    )
+                    if strict_usetmaxnreg_spin:
+                        violations.append(msg)
+                    else:
+                        spin_warnings.append(msg)
 
         # Rule 10: RD11 B300 portability checks (BAR.SYNC.DEFER_BLOCKING >= S08 & BRA >= S04)
         if mnem.startswith("BAR.SYNC.DEFER_BLOCKING"):
@@ -440,37 +772,114 @@ def verify_rd8_scoreboard_and_war(
         if is_uncond_ctrl:
             prev_meta = None
             pending_lds.clear()
+            cs2r64_defs.clear()
+            cs2ur_defs.clear()
         else:
             prev_meta = (idx, mnem, guard, set_bars_cur, y_flag, stall, stripped)
+
+    _finalize_entry()
+
+    for w in spin_warnings:
+        warnings.warn(w, RuntimeWarning, stacklevel=2)
 
     if violations:
         summary = "\n  ".join(violations[:8])
         raise RuntimeError(
-            f"RD8-RD12 Blackwell SASS verification FAILED ({len(violations)} finding(s)):\n  {summary}"
+            f"RD8-RD13 Blackwell SASS verification FAILED ({len(violations)} finding(s)):\n  {summary}"
         )
     return insns_audited
 
 
-def verify_b300_portability(lines, context="schedule", *, allow_cctl_rml2=False):
+def verify_b300_portability(
+    lines,
+    context="schedule",
+    *,
+    allow_cctl_rml2=False,
+    strict_usetmaxnreg_spin=False,
+):
     """Fail-closed B300 (`sm_103a`) portability audit (adds BAR.SYNC.DEFER_BLOCKING >= S08, BRA >= S04,
-    17 SM120 UFPU Trap 715, and 14 packed MUFU Trap 715 checks on top of RD8-RD12 universal guards)."""
+    17 SM120 UFPU Trap 715, 14 packed MUFU Trap 715, and RD13 B300 CS2UR-absent Trap 715 checks on
+    top of RD8-RD13 universal guards)."""
     return verify_rd8_scoreboard_and_war(
         lines,
         context=context,
         target_arch="sm_103a",
         allow_cctl_rml2=allow_cctl_rml2,
+        strict_usetmaxnreg_spin=strict_usetmaxnreg_spin,
     )
 
 
+def check_rd13_usetmaxnreg_spin_warnings(lines, context="schedule"):
+    """Advisory RD13 checker returning ungated `USETMAXREG.TRY_ALLOC` spin-wait warnings (`+21-44 W`)."""
+    warns = []
+    saw_pc_gate = False
+    saw_bar0 = False
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith((".entry", ".endentry")):
+            saw_pc_gate = False
+            saw_bar0 = False
+            continue
+        m = _RD8_CTRL_RE.search(line)
+        if not m:
+            continue
+        body = m.group(6).strip()
+        gm = _RD8_GUARD_RE.match(body)
+        body_nog = gm.group(2).strip() if gm else body
+        mnem = body_nog.split()[0].upper() if body_nog else ""
+        parts = mnem.split(".")
+        base = parts[0] if parts else ""
+        mods = set(parts[1:])
+        operands = _split_operands(body_nog)
+        if base == "BAR":
+            bar_id, has_cnt = _parse_bar_id_and_count_rd13(mnem, operands)
+            if bar_id == 0 and not has_cnt:
+                saw_pc_gate = False
+                saw_bar0 = True
+            elif (bar_id is not None and bar_id != 0) or (
+                mnem.startswith(("BAR.ARV", "BAR.ARRIVE"))
+                and operands
+                and (_parse_int_imm(operands[0]) or 0) != 0
+            ):
+                saw_pc_gate = True
+                saw_bar0 = False
+        elif base == "SYNCS":
+            saw_pc_gate = True
+            saw_bar0 = False
+        elif base == "USETMAXREG" and (("TRY_ALLOC" in mnem) or ("ALLOC" in mods and "DEALLOC" not in mods)):
+            has_up = any(re.fullmatch(r"UP\d+", tok.upper()) for tok in operands)
+            has_spin_bra = False
+            seen = 0
+            for nxt in lines[idx + 1 :]:
+                nm = _RD8_CTRL_RE.search(nxt)
+                if not nm:
+                    continue
+                seen += 1
+                nb = nm.group(6).strip().upper()
+                if "BRA" in nb and ("!UP" in nb or "@!UP" in nb):
+                    has_spin_bra = True
+                    break
+                if seen >= 4:
+                    break
+            if (has_spin_bra or has_up or saw_bar0) and not saw_pc_gate:
+                warns.append(
+                    f"RD13_USETMAXREG_UNGATED_SPIN [{context}] insn#{idx}: "
+                    f"ungated {mnem} spin-wait leaks +32.5-44.1 W (SM120) / +21.1-29.6 W (B300); "
+                    f"gate behind non-0 BAR/SYNCS after producer DEALLOC (RD13 JJ-12/II-8)"
+                )
+    return warns
+
+
 def check_rd12_b300_smem_portability_warnings(lines, context="schedule"):
-    """Advisory RD12 SMEM portability check when porting SM120 schedules to B300 (`sm_103a`).
+    """Advisory RD12/RD13 portability check when porting SM120 schedules to B300 (`sm_103a`).
 
     Flags:
       - Back-to-back `STS.128` / `STSM.*.4` (B300 hardwired 7/8 `112 B/cy` throttle, `Q_hw=14`;
         split to `2x STS.64` / `STSM.x2` for `+14.28%` BW & `-4.68%..-5.63% pJ_tot/B`; SM120 has 0 throttle).
       - `ATOMS.CAST.SPIN` / `ATOMS.CAST.SPIN.64` software CAS spin-loops (F32/U64 SMEM atomics).
+      - RD13 ungated `USETMAXREG.TRY_ALLOC` spin-wait (`+21.1-29.6 W` B300 / `+32.5-44.1 W` SM120).
     """
-    warnings = []
+    warnings_out = []
     prev_sts128 = None
     for idx, line in enumerate(lines):
         m = _RD8_CTRL_RE.search(line)
@@ -487,7 +896,7 @@ def check_rd12_b300_smem_portability_warnings(lines, context="schedule"):
         is_sts128 = (base == "STS" and "128" in mods) or (base == "STSM" and "4" in mods)
         if is_sts128:
             if prev_sts128 is not None and (idx - prev_sts128) <= 2:
-                warnings.append(
+                warnings_out.append(
                     f"RD12_B300_STSM4_THROTTLE [{context}] insn#{prev_sts128}->#{idx}: "
                     f"back-to-back {mnem} hits B300's 7/8 (112 B/cy, Q_hw=14) store throttle "
                     f"(use 2x STS.64 / STSM.x2 on B300 for +14.28% BW & -4.7..-5.6% pJ_tot/B)"
@@ -498,12 +907,13 @@ def check_rd12_b300_smem_portability_warnings(lines, context="schedule"):
             prev_sts128 = None
 
         if base == "ATOMS" and {"CAST", "SPIN"}.issubset(mods):
-            warnings.append(
+            warnings_out.append(
                 f"RD12_ATOMS_CAST_SPIN [{context}] insn#{idx}: "
                 f"{mnem} lowers to 5-insn software CAS spin-loop (96c SBDA / 3,145-3,433c SA); "
                 f"use SHFL+ELECT (F32) or uint32_t counters (U64 -> ATOMS.POPC.INC.32)"
             )
-    return warnings
+    warnings_out.extend(check_rd13_usetmaxnreg_spin_warnings(lines, context=context))
+    return warnings_out
 
 
 def assemble_cubin(sass_lines, out_cubin, keep_sass=False, target_arch="sm_120a"):

@@ -417,3 +417,162 @@ def test_assemble_cubin_fails_closed_before_cubit_on_rd10_cctl_rml2(tmp_path: Pa
     with pytest.raises(RuntimeError, match="RD10_CCTL_RML2_DIRTY_DISCARD"):
         tc.assemble_cubin(sass, str(tmp_path / "should_not_exist.cubin"))
     assert not (tmp_path / "should_not_exist.cubin").exists()
+
+
+# ---------------------------------------------------------------------------
+# 13. RD13 P0 guards: CS2R.64 (lo/hi S>=6), CS2UR (SM120 S>=6 non-ALU / B300 trap),
+#     BAR 0 partial-count Trap 715, ungated USETMAXREG.TRY_ALLOC spin, 3-WG 504 cap,
+#     & SM120 UTMALDG.3D.W128 Trap 715 (with live SCATTER4/UTMAPF.GATHER4 allowed!)
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("reg_read", ["R4", "R5"])
+@pytest.mark.parametrize("stall", [1, 4, 5])
+def test_rd13_cs2r64_symmetric_lo_hi_stall_lt6_rejected_both_arches(reg_read: str, stall: int) -> None:
+    sass = [
+        f"    [B------:R-:W-:-:S{stall:02d}] CS2R R4, SR_CLOCKLO ;",
+        f"    [B------:R-:W-:-:S02] MOV R6, {reg_read} ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD13_CS2R64_STALL_LT6"):
+        tc.verify_rd8_scoreboard_and_war(sass)
+    with pytest.raises(RuntimeError, match="RD13_CS2R64_STALL_LT6"):
+        tc.verify_b300_portability(sass)
+
+
+def test_rd13_cs2r64_s06_and_cs2r32_s04_allowed() -> None:
+    sass = [
+        "    [B------:R-:W-:-:S06] CS2R R4, SR_CLOCKLO ;",
+        "    [B------:R-:W-:-:S02] IADD3 R6, R4, R5, RZ ;",
+        "    [B------:R-:W-:-:S03] CS2R R10, SR_GLOBALTIMERLO ;",
+        "    [B------:R-:W-:-:S03] NOP ;",
+        "    [B------:R-:W-:-:S02] MOV R12, R11 ;",
+        "    [B------:R-:W-:-:S04] CS2R.32 R14, SR_CLOCKLO ;",
+        "    [B------:R-:W-:-:S02] MOV R15, R14 ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(sass) == 8
+    assert tc.verify_b300_portability(sass) == 8
+
+
+@pytest.mark.parametrize("consumer", [
+    "UMOV UR8, UR4 ;",
+    "UMOV UR8, UR5 ;",
+    "MOV R6, UR4 ;",
+    "MOV R6, UR5 ;",
+])
+@pytest.mark.parametrize("stall", [4, 5])
+def test_rd13_sm120_cs2ur_non_alu_stall_lt6_rejected(consumer: str, stall: int) -> None:
+    sass = [
+        f"    [B------:R-:W-:-:S{stall:02d}] CS2UR UR4, SR_CLOCKLO ;",
+        f"    [B------:R-:W-:-:S02] {consumer}",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD13_CS2UR_NON_ALU_STALL_LT6"):
+        tc.verify_rd8_scoreboard_and_war(sass)
+
+
+def test_rd13_sm120_cs2ur_uiadd3_s04_and_non_alu_s06_allowed_and_b300_traps() -> None:
+    ok_sm120 = [
+        "    [B------:R-:W-:-:S04] CS2UR.32 UR4, SR_CLOCKLO ;",
+        "    [B------:R-:W-:-:S02] UIADD3 UR6, UR4, 0x1, URZ ;",
+        "    [B------:R-:W-:-:S06] CS2UR UR8, SR_CLOCKLO ;",
+        "    [B------:R-:W-:-:S02] MOV R6, UR9 ;",
+        "    [B------:R-:W-:-:S02] UMOV UR10, UR8 ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok_sm120) == 6
+
+    bad_alu_s03 = [
+        "    [B------:R-:W-:-:S03] CS2UR.32 UR4, SR_CLOCKLO ;",
+        "    [B------:R-:W-:-:S02] UIADD3 UR6, UR4, 0x1, URZ ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD13_CS2UR_ALU_STALL_LT4"):
+        tc.verify_rd8_scoreboard_and_war(bad_alu_s03)
+
+    # On B300, CS2UR is ABSENT from sm_103a ISA -> fail-closed Trap 715
+    with pytest.raises(RuntimeError, match="RD13_B300_CS2UR_ABSENT_TRAP"):
+        tc.verify_b300_portability(ok_sm120)
+
+
+def test_rd13_bar0_partial_count_trap715_and_bar1_clean() -> None:
+    bad_bar0 = [
+        ".entry bar0_partial_bad",
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x0 ;",
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x0, 0x80 ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+        ".endentry",
+    ]
+    with pytest.raises(RuntimeError, match="RD13_BAR0_PARTIAL_COUNT_TRAP715"):
+        tc.verify_rd8_scoreboard_and_war(bad_bar0)
+    with pytest.raises(RuntimeError, match="RD13_BAR0_PARTIAL_COUNT_TRAP715"):
+        tc.verify_b300_portability(bad_bar0)
+
+    ok_bar1 = [
+        ".entry bar1_ok",
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x0 ;",
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x1, 0x80 ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+        ".endentry",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok_bar1) == 3
+    assert tc.verify_b300_portability(ok_bar1) == 3
+
+
+def test_rd13_usetmaxnreg_ungated_spin_warning_and_3wg_504_cap() -> None:
+    ungated = [
+        ".entry umr_ungated",
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x0 ;",
+        "L_spin: [B------:R-:W-:-:S02] USETMAXREG.TRY_ALLOC.CTAPOOL UP0, 0x68 ;",
+        "    [B------:R-:W-:-:S05] @!UP0 BRA L_spin ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+        ".endentry",
+    ]
+    warns = tc.check_rd13_usetmaxnreg_spin_warnings(ungated)
+    assert len(warns) == 1 and "RD13_USETMAXREG_UNGATED_SPIN" in warns[0]
+    with pytest.warns(RuntimeWarning, match="RD13_USETMAXREG_UNGATED_SPIN"):
+        tc.verify_rd8_scoreboard_and_war(ungated)
+    with pytest.raises(RuntimeError, match="RD13_USETMAXREG_UNGATED_SPIN"):
+        tc.verify_rd8_scoreboard_and_war(ungated, strict_usetmaxnreg_spin=True)
+
+    gated = [
+        ".entry umr_gated",
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x0 ;",
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x2, 0x180 ;",
+        "L_spin: [B------:R-:W-:-:S02] USETMAXREG.TRY_ALLOC.CTAPOOL UP0, 0x68 ;",
+        "    [B------:R-:W-:-:S05] @!UP0 BRA L_spin ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+        ".endentry",
+    ]
+    assert tc.check_rd13_usetmaxnreg_spin_warnings(gated) == []
+    assert tc.verify_rd8_scoreboard_and_war(gated, strict_usetmaxnreg_spin=True) == 5
+
+    bad_504 = [
+        ".entry umr_3wg_512",
+        "    [B------:R-:W-:-:S02] USETMAXREG.DEALLOC.CTAPOOL 0xa0 ;",
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x2, 0x180 ;",
+        "    [B------:R-:W-:-:S02] USETMAXREG.TRY_ALLOC.CTAPOOL UP0, 0xb0 ;",
+        "    [B------:R-:W-:-:S02] USETMAXREG.TRY_ALLOC.CTAPOOL UP0, 0xb0 ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+        ".endentry",
+    ]
+    with pytest.raises(RuntimeError, match="RD13_3WG_CTAPOOL_504_CAP"):
+        tc.verify_rd8_scoreboard_and_war(bad_504)
+
+
+def test_rd13_sm120_w128_trap715_and_live_scatter4_utmapf_allowed() -> None:
+    w128_sass = [
+        "    [B------:R-:W-:-:S02] UTMALDG.3D.W128 [UR4], desc[UR6], UR8 ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD13_SM120_W128_TRAP715"):
+        tc.verify_rd8_scoreboard_and_war(w128_sass)
+    # LIVE on B300!
+    assert tc.verify_b300_portability(w128_sass) == 2
+
+    # LIVE on BOTH SM120 & B300: UTMASTG.2D.SCATTER4 & UTMAPF.L2.2D.GATHER4!
+    live_sm120_tma = [
+        "    [B------:R-:W-:-:S02] UTMASTG.2D.SCATTER4 [UR4], desc[UR6], UR8 ;",
+        "    [B------:R-:W-:-:S02] UTMAPF.L2.2D.GATHER4 desc[UR6], UR8 ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(live_sm120_tma) == 3
+    assert tc.verify_b300_portability(live_sm120_tma) == 3

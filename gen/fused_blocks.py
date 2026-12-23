@@ -433,6 +433,8 @@ def _parse_rfc_insn(line):
         rA = _rfc_reg_num(raw_args[0])
         if rA is not None:
             dsts.add(rA)
+            if mnem.startswith("CS2R") and ".32" not in mnem:
+                dsts.add(rA + 1)
     elif mnem.startswith("ATOMG"):
         rA = _rfc_reg_num(raw_args[1])
         if rA is not None:
