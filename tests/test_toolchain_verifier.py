@@ -1,4 +1,4 @@
-"""CPU-only unit & regression tests for kangaroo-sm120 RD7/RD8/RD9 SASS verifiers."""
+"""CPU-only unit & regression tests for kangaroo-sm120 RD7-RD14 SASS verifiers."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -576,3 +576,362 @@ def test_rd13_sm120_w128_trap715_and_live_scatter4_utmapf_allowed() -> None:
     ]
     assert tc.verify_rd8_scoreboard_and_war(live_sm120_tma) == 3
     assert tc.verify_b300_portability(live_sm120_tma) == 3
+
+
+# ---------------------------------------------------------------------------
+# 14. RD14 Wave-10 P0 guards: BAR d>=6 arming, BAR.* [EXEMPT] clobber & dual-EXEMPT
+#     async proxy, P0-carry stall floors (IADD3->IMAD.X S05 B300, IADD->IADD.X S05 SM120),
+#     IMAD.WIDE Rd_hi S>=4 & IMAD.HI odd-Rc Trap 715, unified SB FIRST_N 53->54,
+#     & same-kernel SUST -> TLD/TEX/TLD4 stale-L1 hazard
+# ---------------------------------------------------------------------------
+def test_rd14_bar_defer_arm_d6_cumulative_spacers_and_hard_drain() -> None:
+    # S=1 + 4x ALU [S01] -> d=5 < 6 slips 99.87% -> REJECTED on BOTH SM120 & B300!
+    bad_d5_spacers = [
+        "    [B------:R-:W-:Y:S01] BAR.SYNC.DEFER_BLOCKING 0x0 ;",
+        "    [B------:R-:W-:Y:S01] IADD3 R4, PT, PT, R4, 0x1, RZ ;",
+        "    [B------:R-:W-:Y:S01] IADD3 R5, PT, PT, R5, 0x1, RZ ;",
+        "    [B------:R-:W-:Y:S01] IADD3 R6, PT, PT, R6, 0x1, RZ ;",
+        "    [B------:R-:W-:Y:S01] IADD3 R7, PT, PT, R7, 0x1, RZ ;",
+        "    [B------:R-:W0:-:S02] LDS.128 R8, [R10] ;",
+        "    [B0-----:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD14_BAR_DEFER_ARM_D6"):
+        tc.verify_rd8_scoreboard_and_war(bad_d5_spacers)
+    with pytest.raises(RuntimeError, match="RD14_BAR_DEFER_ARM_D6"):
+        tc.verify_b300_portability(bad_d5_spacers)
+
+    # UMOV is Class 2 (BBBP), NOT a Class 0 ALU spacer! S=5 -> UMOV must fail!
+    bad_umov_class2 = [
+        "    [B------:R-:W-:-:S05] BAR.SYNC.DEFER_BLOCKING 0x0 ;",
+        "    [B------:R-:W-:-:S02] UMOV UR4, 0x42 ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD14_BAR_DEFER_ARM_D6"):
+        tc.verify_rd8_scoreboard_and_war(bad_umov_class2)
+    with pytest.raises(RuntimeError, match="RD14_BAR_DEFER_ARM_D6"):
+        tc.verify_b300_portability(bad_umov_class2)
+
+    # S=1 + ALU [S05] -> d=6 >= 6 before LDS -> ALLOWED on BOTH SM120 & B300!
+    ok_d6_spacers = [
+        "    [B------:R-:W-:Y:S01] BAR.SYNC.DEFER_BLOCKING 0x0 ;",
+        "    [B------:R-:W-:-:S05] IADD3 R4, PT, PT, R4, 0x1, RZ ;",
+        "    [B------:R-:W0:-:S02] LDS.128 R8, [R10] ;",
+        "    [B0-----:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok_d6_spacers) == 4
+    assert tc.verify_b300_portability(ok_d6_spacers) == 4
+
+    # [S00, Y=0] hard drain (ptxas -O0) allowed; [S00, Y=1] does NOT drain -> rejected!
+    ok_hard_drain = [
+        "    [B------:R-:W-:-:S00] BAR.SYNC.DEFER_BLOCKING 0x0 ;",
+        "    [B------:R-:W0:-:S02] LDS.128 R8, [R10] ;",
+        "    [B0-----:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok_hard_drain) == 3
+    assert tc.verify_b300_portability(ok_hard_drain) == 3
+
+    bad_s00_y1 = [
+        "    [B------:R-:W-:Y:S00] BAR.SYNC.DEFER_BLOCKING 0x0 ;",
+        "    [B------:R-:W0:-:S02] LDS.128 R8, [R10] ;",
+        "    [B0-----:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD14_BAR_DEFER_ARM_D6"):
+        tc.verify_rd8_scoreboard_and_war(bad_s00_y1)
+
+    # Preserved B300 >= S08 guard before MEMBAR.SC.CTA (even when d=6 passes d>=6!)
+    b300_d6_membar = [
+        "    [B------:R-:W-:Y:S01] BAR.SYNC.DEFER_BLOCKING 0x0 ;",
+        "    [B------:R-:W-:-:S05] IADD3 R4, PT, PT, R4, 0x1, RZ ;",
+        "    [B------:R-:W-:-:S02] MEMBAR.SC.CTA ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(b300_d6_membar) == 4  # SM120 d=6 OK
+    with pytest.raises(RuntimeError, match="RD11_B300_BAR_DEFER_STALL_LT8"):
+        tc.verify_b300_portability(b300_d6_membar)
+
+
+def test_rd14_decode_sched_mark_and_bar_exempt_clobber() -> None:
+    assert tc.decode_rd14_sched_mark(0x0000000000000000) == (0, "NONE")
+    assert tc.decode_rd14_sched_mark(0x0400000000000000) == (1, "START")
+    assert tc.decode_rd14_sched_mark(0x0800000000000000) == (2, "TILE")
+    assert tc.decode_rd14_sched_mark(0x1000000000000000) == (4, "END")
+    assert tc.decode_rd14_sched_mark(0x1400000000000000) == (5, "EXEMPT")
+
+    bad_variants = [
+        "    [B------:R-:W-:-:S06:EXEMPT] BAR.SYNC 0x1, 0x40 ;",
+        "    [B------:R-:W-:Y:S08:EX] @P2 BAR.ARV 0x1, 0x40 ;",
+        "    [B------:R-:W-:-:S06] @P2 BAR.RED.POPC P0, 0x2, 0x40, PT [EXEMPT] ;",
+        "    [B------:R-:W-:Y:S08] @P2 BAR.ARV 0x1, 0x40 ; /* hi=0x1400000000000c00 */",
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x1, 0x40 bits[124:122]=101 ;",
+    ]
+    for bad_line in bad_variants:
+        sass = [bad_line, "    [B------:R-:W-:-:S05] EXIT ;"]
+        with pytest.raises(RuntimeError, match="RD14_BAR_EXEMPT_CLOBBER"):
+            tc.verify_rd8_scoreboard_and_war(sass)
+        with pytest.raises(RuntimeError, match="RD14_BAR_EXEMPT_CLOBBER"):
+            tc.verify_b300_portability(sass)
+
+    # SYNCS.ARRIVE [EXEMPT] is 100% hardware-disjoint from BAR.* (0/444 stale; RD14 KK-3)!
+    ok_syncs_ex = [
+        "    [B------:R-:W-:-:S06] BAR.SYNC.DEFER_BLOCKING 0x0 ;",
+        "    [B------:R-:W-:-:S02:EXEMPT] SYNCS.ARRIVE.TRANS64 [UR4], UR6 ;",
+        "    [B------:R-:W-:-:S02] SYNCS.ARRIVE [UR4] [EX] ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok_syncs_ex) == 4
+    assert tc.verify_b300_portability(ok_syncs_ex) == 4
+
+
+def test_rd14_async_proxy_dual_exempt_without_membar_all_cta() -> None:
+    bad_dual_ex = [
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x0 ;",
+        "    [B------:R-:W-:-:S02:EXEMPT] FENCE.VIEW.ASYNC.S ;",
+        "    [B------:R-:W-:-:S02:EXEMPT] UBLKCP.G.S [UR4], [UR6] ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD14_ASYNC_PROXY_DUAL_EXEMPT"):
+        tc.verify_rd8_scoreboard_and_war(bad_dual_ex)
+    with pytest.raises(RuntimeError, match="RD14_ASYNC_PROXY_DUAL_EXEMPT"):
+        tc.verify_b300_portability(bad_dual_ex)
+
+    # Protected by MEMBAR.ALL.CTA (even when all words marked EXEMPT, since MEMBAR is BBBB!)
+    ok_ptxas_all_ex = [
+        "    [B------:R-:W-:-:S08] BAR.SYNC.DEFER_BLOCKING 0x0 ;",
+        "    [B------:R-:W-:-:S02:EXEMPT] MEMBAR.ALL.CTA ;",
+        "    [B------:R-:W-:-:S02:EXEMPT] FENCE.VIEW.ASYNC.S ;",
+        "    [B------:R-:W-:-:S02:EXEMPT] UBLKCP.G.S [UR4], [UR6] ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok_ptxas_all_ex) == 5
+    assert tc.verify_b300_portability(ok_ptxas_all_ex) == 5
+
+    # Single-EXEMPT (only FENCE or only UBLKCP) is 0/444 safe (KK-4)
+    ok_single_ex = [
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x0 ;",
+        "    [B------:R-:W-:-:S02:EXEMPT] FENCE.VIEW.ASYNC.S ;",
+        "    [B------:R-:W-:-:S02] UBLKCP.G.S [UR4], [UR6] ;",
+        "    [B------:R-:W-:-:S02] FENCE.VIEW.ASYNC.S ;",
+        "    [B------:R-:W-:-:S02:EXEMPT] UBLKCP.G.S [UR8], [UR10] ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok_single_ex) == 6
+    assert tc.verify_b300_portability(ok_single_ex) == 6
+
+
+@pytest.mark.parametrize("stall", [1, 2, 3])
+def test_rd14_p0_carry_iadd3_to_iadd3x_lt4_rejected_both_arches(stall: int) -> None:
+    sass = [
+        f"    [B------:R-:W-:-:S{stall:02d}] IADD3 R4, P0, PT, R6, R7, RZ ;",
+        "    [B------:R-:W-:-:S04] IADD3.X R5, PT, PT, R8, R9, RZ, P0, !PT ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD14_P0_CARRY_STALL_FLOOR"):
+        tc.verify_rd8_scoreboard_and_war(sass)
+    with pytest.raises(RuntimeError, match="RD14_P0_CARRY_STALL_FLOOR"):
+        tc.verify_b300_portability(sass)
+
+
+def test_rd14_p0_carry_b300_iadd3_imadx_s05_and_sm120_native_iadd_s05() -> None:
+    # B300 cross-pipe IADD3 -> IMAD.X FAILS 32/32 at S04, passes at S05 (RD14 LL-9)!
+    iadd3_imadx_s04 = [
+        "    [B------:R-:W-:-:S04] IADD3 R4, P0, PT, R6, R7, RZ ;",
+        "    [B------:R-:W-:-:S04] IMAD.X R5, R8, R9, R10, P0 ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD14_P0_CARRY_STALL_FLOOR"):
+        tc.verify_b300_portability(iadd3_imadx_s04)
+
+    iadd3_imadx_s05 = [
+        "    [B------:R-:W-:-:S05] IADD3 R4, P0, PT, R6, R7, RZ ;",
+        "    [B------:R-:W-:-:S04] IMAD.X R5, R8, R9, R10, P0 ;",
+        "    [B------:R-:W-:-:S04] IADD3 R12, P1, PT, R14, R15, RZ ;",
+        "    [B------:R-:W-:-:S04] IADD3.X R13, PT, PT, R16, R17, RZ, P1, !PT ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_b300_portability(iadd3_imadx_s05) == 5
+    assert tc.verify_rd8_scoreboard_and_war(iadd3_imadx_s05) == 5
+
+    # SM120 Explorer-measured (LL-S6): native IADD/IADD.X -> IADD.X/IADD3.X requires S05,
+    # whereas IADD -> IMAD.X passes at S04!
+    for bad_sm120_iadd in (
+        [
+            "    [B------:R-:W-:-:S04] IADD R4, P0, R6, R7 ;",
+            "    [B------:R-:W-:-:S04] IADD.X R5, PT, R8, R9, P0 ;",
+        ],
+        [
+            "    [B------:R-:W-:-:S04] IADD.X R4, P0, R6, R7, PT ;",
+            "    [B------:R-:W-:-:S04] IADD.X R5, PT, R8, R9, P0 ;",
+        ],
+        [
+            "    [B------:R-:W-:-:S04] IADD R4, P0, R6, R7 ;",
+            "    [B------:R-:W-:-:S04] IADD3.X R5, PT, PT, R8, R9, RZ, P0, !PT ;",
+        ],
+    ):
+        with pytest.raises(RuntimeError, match="RD14_P0_CARRY_STALL_FLOOR"):
+            tc.verify_rd8_scoreboard_and_war(bad_sm120_iadd)
+
+    ok_sm120_iadd = [
+        "    [B------:R-:W-:-:S05] IADD R4, P0, R6, R7 ;",
+        "    [B------:R-:W-:-:S05] IADD.X R5, P0, R8, R9, P0 ;",
+        "    [B------:R-:W-:-:S04] IADD3.X R10, PT, PT, R11, R12, RZ, P0, !PT ;",
+        "    [B------:R-:W-:-:S04] IADD R14, P1, R15, R16 ;",
+        "    [B------:R-:W-:-:S04] IMAD.X R17, R18, R19, R20, P1 ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok_sm120_iadd) == 6
+
+
+@pytest.mark.parametrize("stall", [1, 2, 3])
+@pytest.mark.parametrize("consumer", [
+    "IMAD.WIDE.U32 R8, R5, R12, RZ ;",
+    "IMAD.WIDE.U32 R8, R12, R5, RZ ;",
+    "IMAD.U32 R8, R5, R12, RZ ;",
+    "IADD3 R8, PT, PT, R5, R12, RZ ;",
+])
+def test_rd14_imad_wide_rdhi_lt4_rejected_both_arches(stall: int, consumer: str) -> None:
+    sass = [
+        f"    [B------:R-:W-:-:S{stall:02d}] IMAD.WIDE.U32 R4, R10, R11, RZ ;",
+        f"    [B------:R-:W-:-:S04] {consumer}",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    with pytest.raises(RuntimeError, match="RD14_IMAD_WIDE_RDHI_S04"):
+        tc.verify_rd8_scoreboard_and_war(sass)
+    with pytest.raises(RuntimeError, match="RD14_IMAD_WIDE_RDHI_S04"):
+        tc.verify_b300_portability(sass)
+
+
+def test_rd14_imad_wide_3tier_safe_cases_and_imad_hi_odd_rc_trap715() -> None:
+    # Tier-1 Rd->Rc (S01 legal!), Tier-2 Rd_lo->Ra (S01 legal!), Tier-3 Rd_hi->Ra at S04 (legal!)
+    ok_wide_3tier = [
+        "    [B------:R-:W-:-:S01] IMAD.WIDE.U32 R4, R10, R11, RZ ;",
+        "    [B------:R-:W-:-:S01] IMAD.WIDE.U32 R6, R12, R13, R4 ;",
+        "    [B------:R-:W-:-:S04] IMAD.WIDE.U32 R8, R6, R14, RZ ;",
+        "    [B------:R-:W-:-:S04] IMAD.WIDE.U32 R16, R9, R15, RZ ;",
+        "    [B------:R-:W-:-:S04] IMAD.HI.U32 R20, R10, R11, R6 ;",
+        "    [B------:R-:W-:-:S04] IMAD.HI.U32 R21, R10, R11, RZ ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok_wide_3tier) == 7
+    assert tc.verify_b300_portability(ok_wide_3tier) == 7
+
+    for odd_hi in (
+        "    [B------:R-:W-:-:S04] IMAD.HI.U32 R20, R10, R11, R7 ;",
+        "    [B------:R-:W-:-:S04] IMAD.HI.U32 R20, P0, R10, R11, R9 ;",
+    ):
+        with pytest.raises(RuntimeError, match="RD14_IMAD_HI_ODD_RC_TRAP715"):
+            tc.verify_rd8_scoreboard_and_war([odd_hi])
+        with pytest.raises(RuntimeError, match="RD14_IMAD_HI_ODD_RC_TRAP715"):
+            tc.verify_b300_portability([odd_hi])
+
+
+def test_rd14_sb_first_n_53_unified_ldg_tld_suld_cross_barrier_freeze() -> None:
+    # Unified 32 LDG + 22 TLD = 54 loads on SB5, followed by 1 load onto EMPTY SB4 -> REJECTED!
+    bad_first_54 = (
+        [f"    [B------:R-:W5:-:S02] LDG.E.128 R4, [R2.64+0x{i * 16:x}] ;" for i in range(32)]
+        + [f"    [B------:R-:W5:-:S02] TLD.LZ.P R8, R10, RZ, 0x0, 2D, 0xf ;" for _ in range(22)]
+        + [
+            "    [B------:R-:W4:-:S02] SULD.D.BA.2D.STRONG.SM.IGN R12, [R14], UR4 ;",
+            "    [B----45:R-:W-:-:S05] EXIT ;",
+        ]
+    )
+    with pytest.raises(RuntimeError, match="RD14_SB_FIRST_N_53"):
+        tc.verify_rd8_scoreboard_and_war(bad_first_54)
+    with pytest.raises(RuntimeError, match="RD14_SB_FIRST_N_53"):
+        tc.verify_b300_portability(bad_first_54)
+
+    # FIRST_53 (32 LDG + 21 TLD = 53 on SB5, then SULD onto SB4) -> ALLOWED!
+    ok_first_53 = (
+        [f"    [B------:R-:W5:-:S02] LDG.E.128 R4, [R2.64+0x{i * 16:x}] ;" for i in range(32)]
+        + [f"    [B------:R-:W5:-:S02] TLD4.R.2D R8, R10, RZ, 0x0 ;" for _ in range(21)]
+        + [
+            "    [B------:R-:W4:-:S02] SULD.D.BA.2D.STRONG.SM.IGN R12, [R14], UR4 ;",
+            "    [B----45:R-:W-:-:S05] EXIT ;",
+        ]
+    )
+    assert tc.verify_rd8_scoreboard_and_war(ok_first_53) == 55
+    assert tc.verify_b300_portability(ok_first_53) == 55
+
+    # Draining SB5 before issuing onto SB4 -> ALLOWED!
+    ok_drained_54 = (
+        [f"    [B------:R-:W5:-:S02] LDG.E.128 R4, [R2.64+0x{i * 16:x}] ;" for i in range(32)]
+        + [f"    [B------:R-:W5:-:S02] TLD.LZ.P R8, R10, RZ, 0x0, 2D, 0xf ;" for _ in range(22)]
+        + [
+            "    [B-----5:R-:W4:-:S02] SULD.D.BA.2D.STRONG.SM.IGN R12, [R14], UR4 ;",
+            "    [B----4-:R-:W-:-:S05] EXIT ;",
+        ]
+    )
+    assert tc.verify_rd8_scoreboard_and_war(ok_drained_54) == 56
+
+
+@pytest.mark.parametrize("reader", [
+    "TLD.LZ.P R8, R10, RZ, 0x0, 2D, 0xf ;",
+    "TLD4.R.2D R8, R10, RZ, 0x0 ;",
+    "TEX.B.2D R8, R10, RZ, 0x0 ;",
+])
+def test_rd14_sust_to_tld_stale_l1_rejected_across_membar_and_cctl_ivall(reader: str) -> None:
+    bad = [
+        ".entry sust_tld_hazard",
+        "    [B------:R0:W-:-:S02] SUST.D.BA.2D.STRONG.SM.IGN [R4], R6, UR4 ;",
+        "    [B0-----:R-:W-:-:S04] MEMBAR.SC.GPU ;",
+        "    [B------:R-:W-:-:S04] CCTL.IVALL ;",
+        "    [B------:R-:W-:-:S06] BAR.SYNC 0x0 ;",
+        f"    [B------:R-:W1:-:S02] {reader}",
+        "    [B-1----:R-:W-:-:S05] EXIT ;",
+        ".endentry",
+    ]
+    with pytest.raises(RuntimeError, match="RD14_SUST_TO_TLD_STALE_L1"):
+        tc.verify_rd8_scoreboard_and_war(bad)
+    with pytest.raises(RuntimeError, match="RD14_SUST_TO_TLD_STALE_L1"):
+        tc.verify_b300_portability(bad)
+
+
+def test_rd14_sust_cures_suld_and_next_kernel_boundary_allowed() -> None:
+    # Cure 1: SULD in the same kernel (16/16 NEW)
+    ok_suld = [
+        ".entry sust_suld_ok",
+        "    [B------:R0:W-:-:S02] SUST.D.BA.2D.STRONG.SM.IGN [R4], R6, UR4 ;",
+        "    [B0-----:R-:W1:-:S02] SULD.D.BA.2D.STRONG.SM.IGN R8, [R4], UR4 ;",
+        "    [B-1----:R-:W-:-:S05] EXIT ;",
+        ".endentry",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok_suld) == 3
+    assert tc.verify_b300_portability(ok_suld) == 3
+
+    # Cure 2: Next kernel launch boundary (.entry k1 -> .entry k2)
+    ok_two_kernels = [
+        ".entry k1_writer",
+        "    [B------:R0:W-:-:S02] SUST.D.BA.2D.STRONG.SM.IGN [R4], R6, UR4 ;",
+        "    [B0-----:R-:W-:-:S05] EXIT ;",
+        ".endentry",
+        ".entry k2_reader",
+        "    [B------:R-:W1:-:S02] TLD.LZ.P R8, R10, RZ, 0x0, 2D, 0xf ;",
+        "    [B-1----:R-:W-:-:S05] EXIT ;",
+        ".endentry",
+    ]
+    assert tc.verify_rd8_scoreboard_and_war(ok_two_kernels) == 4
+    assert tc.verify_b300_portability(ok_two_kernels) == 4
+
+
+def test_rd14_fused_blocks_exact_schedule_clean_on_sm120_and_b300() -> None:
+    A = [f"R{8 + i}" for i in range(8)]
+    B = [f"R{16 + i}" for i in range(8)]
+    Ro = [f"R{32 + i}" for i in range(8)]
+    Rt = [f"R{40 + i}" for i in range(26)]
+    mul_sch, _ = fb.exact_schedule(fb.gen_row_major_mulmod(A, B, Ro, Rt))
+    sqr_sch, _ = fb.exact_schedule(fb.gen_folded_sqraddmod(A, Ro, Rt))
+    assert tc.verify_rd8_scoreboard_and_war(mul_sch, context="mulmod") == len(mul_sch)
+    assert tc.verify_b300_portability(mul_sch, context="mulmod_b300") == len(mul_sch)
+    assert tc.verify_rd8_scoreboard_and_war(sqr_sch, context="sqraddmod") == len(sqr_sch)
+    assert tc.verify_b300_portability(sqr_sch, context="sqraddmod_b300") == len(sqr_sch)
+
+
+def test_assemble_cubin_fails_closed_before_cubit_on_rd14_bar_exempt(tmp_path: Path) -> None:
+    sass = [
+        ".entry rd14_assemble_guard",
+        "    [B------:R-:W-:Y:S08:EXEMPT] @P2 BAR.ARV 0x1, 0x40 ;",
+        "    [B------:R-:W-:-:S05] EXIT ;",
+        ".endentry",
+    ]
+    with pytest.raises(RuntimeError, match="RD14_BAR_EXEMPT_CLOBBER"):
+        tc.assemble_cubin(sass, str(tmp_path / "should_not_exist.cubin"))
+    assert not (tmp_path / "should_not_exist.cubin").exists()

@@ -114,11 +114,25 @@ def parse_rw(op):
 def exact_schedule(ops, apply_reuse=True, tail_stall=4):
     """
     Exact SM120 silicon-law dependency scheduler for fixed-latency arithmetic blocks.
-    Respects all measured dep_latency_sm120.json floors:
+    Respects all measured dep_latency_sm120.json & certified RD14 (Wave 10) floors:
       - guard (@P): 13
       - IMAD.WIDE -> IADD3.X predicate (dmix): 5
-      - IMAD.WIDE -> IMAD.WIDE r1/r2: 6, r3: 4
-      - IMAD.WIDE high reg -> ALU: 5, low reg -> ALU: 4
+      - IMAD.WIDE 3-tier asymmetric bypass (RD14 LL-11 / LL-S7):
+          * Rd -> Rc (64-bit accumulator chain): 4.24c (legal down to S01; scheduled r3: 4)
+          * Rd_lo -> Ra/Rb (low 32-bit -> multiplier): 7.14c (interlocked down to S01; scheduled r1/r2: 6)
+          * Rd_hi -> Ra/Rb (high 32-bit -> multiplier): 9.14c with P0 hard S >= 4 floor
+            (S01..S03 silently corrupts 26/32 lanes on B300 & 11-26/32 on SM120; scheduled r1/r2: 6,
+            high reg -> ALU: 5, low reg -> ALU: 4); IMAD.HI* also requires even Rc (odd non-RZ -> Trap 715!)
+      - P0-carry bypass floors (zero hardware interlock, RD14 LL-9 / LL-10 / LL-S6):
+          * IADD3 / IADD3.X -> IADD3.X: >= S04 (SM120 & B300)
+          * Cross-pipe IADD3 -> IMAD.X on B300: >= S05 (fails 32/32 at S04; IMAD sets is_sel=True -> 5c,
+            enabling B300 terminal-limb IMAD.X dual-pipe carry offload: +32% carry128!)
+          * SM120 Explorer-measured native IADD/IADD.X -> IADD.X/IADD3.X: >= S05 (IADD -> IMAD.X: >= S04)
+      - Uniform bit-op UDP offload guidance (RD14 LL-12 / LL-13 / LL-S8):
+          * Vector POPC/FLO/BREV share the 0.125/cy (18c) SFU/XU pipe; offload uniform bit-counting to
+            UPOPC/UFLO/UBREV in UDP for 3.85x tput (0.481/cy, 4.25c) & 23-56x lower pJ_dyn on B300,
+            and 7.64x tput (0.955/cy, max_src_URFq=1) on SM120 (Explorer-measured: set bit 109 = 0
+            yield `Y=0` if paired with co-resident vector SFU to avoid ptxas S01 Y=1 starvation!).
       - ALU -> IMAD.WIDE: 5
       - SEL producer or consumer: 5
       - ALU -> ALU: 4
@@ -272,7 +286,7 @@ def exact_schedule(ops, apply_reuse=True, tail_stall=4):
 
 
 _RFC_LINE_RE = re.compile(
-    r"\[B[0-5-]{6}:R[0-5-]:W[0-5-]:([Y-]):S(\d\d)\]\s+(.*?)\s*;"
+    r"\[B[0-5-]{6}:R[0-5-]:W[0-5-]:([Y-]):S(\d\d)(?::[A-Za-z0-9_=]+)?\]\s+(.*?)\s*;"
 )
 _RFC_GUARD_RE = re.compile(r"^(@!?U?P\d+)\s+(.*)$")
 _RFC_BRACKET_REG_RE = re.compile(r"\[[^\]]*\bR(\d+)\b")

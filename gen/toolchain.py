@@ -97,7 +97,7 @@ def find_nvdisasm():
 
 
 _RD8_CTRL_RE = re.compile(
-    r"\[B([0-5-]{6}):R([0-5-]):W([0-5-]):([Y-]):S(\d\d)\]\s+(.*?)\s*;"
+    r"\[B([0-5-]{6}):R([0-5-]):W([0-5-]):([Y-]):S(\d\d)(?::[A-Za-z0-9_=]+)?\]\s+(.*?)\s*;"
 )
 _RD8_GUARD_RE = re.compile(r"^(@!?U?P\d+)\s+(.*)$")
 _RD8_NONUNIFORM_SR_RE = re.compile(
@@ -106,6 +106,81 @@ _RD8_NONUNIFORM_SR_RE = re.compile(
 _RD8_BRACKET_RE = re.compile(r"\[([^\]]+)\]")
 _RD8_GPR_RE = re.compile(r"\bR(\d+)\b")
 _RD11_DEPBAR_RE = re.compile(r"\bSB([0-5])\s*,\s*(0x[0-9a-fA-F]+|\d+)", re.IGNORECASE)
+
+_RD14_CTRL_MARK_TAG_RE = re.compile(
+    r"\[B[0-5-]{6}:R[0-5-]:W[0-5-]:[Y-]:S\d\d:([A-Za-z0-9_=]+)\]"
+)
+_RD14_INLINE_MARK_RE = re.compile(
+    r"\[\s*(EXEMPT|EX|START|TILE|END)\s*\]", re.IGNORECASE
+)
+_RD14_BITS_124_122_RE = re.compile(
+    r"(?:bits)?\[124:122\]\s*=\s*(?:0b)?([01]{3}|[0-7])\b", re.IGNORECASE
+)
+_RD14_HI_WORD_RE = re.compile(
+    r"\b(?:hi|hi_word|ctrl_hi)\s*=\s*0x([0-9a-fA-F]{1,16})\b", re.IGNORECASE
+)
+
+_RD14_SCHED_MARK_NAMES = {
+    0: "NONE",
+    1: "START",
+    2: "TILE",
+    3: "NOOP_011",
+    4: "END",
+    5: "EXEMPT",
+    6: "NOOP_110",
+    7: "NOOP_111",
+}
+_RD14_SCHED_MARK_ALIASES = {
+    "NONE": 0, "0": 0, "000": 0, "0B000": 0, "M0": 0, "M000": 0,
+    "START": 1, "1": 1, "001": 1, "0B001": 1, "M1": 1, "M001": 1,
+    "TILE": 2, "2": 2, "010": 2, "0B010": 2, "M2": 2, "M010": 2,
+    "NOOP_011": 3, "3": 3, "011": 3, "0B011": 3, "M3": 3, "M011": 3,
+    "END": 4, "4": 4, "100": 4, "0B100": 4, "M4": 4, "M100": 4,
+    "EXEMPT": 5, "EX": 5, "5": 5, "101": 5, "0B101": 5, "M5": 5, "M101": 5,
+    "NOOP_110": 6, "6": 6, "110": 6, "0B110": 6, "M6": 6, "M110": 6,
+    "NOOP_111": 7, "7": 7, "111": 7, "0B111": 7, "M7": 7, "M111": 7,
+}
+
+# RD14 KK-2 / KK-S2 4-class deferred-barrier opcode classification:
+# Class 0 (PPPP): never blocked by BAR.SYNC.DEFER_BLOCKING (act as ALU spacers advancing `d`).
+# Note: UMOV is strictly EXCLUDED (Class 2 BBBP on BOTH B300 & SM120!).
+_RD14_BAR_CLASS0_COMMON = frozenset({
+    # Vector INT/FP ALU
+    "IADD", "IADD3", "IMAD", "MOV", "LEA", "PRMT", "SEL", "BMSK", "SGXT",
+    "SHF", "IABS", "VIADD", "VIADDMNMX", "VIMNMX", "VABSDIFF", "IDP", "ISETP",
+    "P2R", "R2P", "PLOP3", "PSETP", "LOP3", "FFMA", "FFMA2", "FMUL", "FMUL2",
+    "FADD", "FADD2", "FSETP", "FMNMX", "FMNMX3", "HFMA2", "HADD2", "HMUL2",
+    "HSETP2", "HMNX2", "F2FP", "I2FP", "IMNMX", "MOVM", "HMMA",
+    # Uniform ALU (strictly excluding UMOV = Class 2 BBBP!)
+    "UIADD3", "ULEA", "UIMAD", "ULOP3", "UPLOP3", "USEL", "USHF", "UFLO",
+    "UPOPC", "UBMSK", "USGXT", "UBREV", "UP2UR", "UR2UP", "UISETP", "UF2FP",
+    "UIMNMX", "UPRMT", "UVIADD", "UVIMNMX",
+    # Special Class 0 (KK-2)
+    "CS2R", "VOTE", "VOTEU", "R2UR", "ELECT", "ERRBAR", "CREDUX",
+})
+# SM120 Explorer-measured Class 0 (KK-S2): warp-MMA + SM120 UFPU + CS2UR
+_RD14_BAR_CLASS0_SM120 = frozenset({
+    "OMMA", "QMMA", "IMMA", "CS2UR",
+    "UFADD", "UFMUL", "UFFMA", "UFHADD", "UFHFMA", "UFSEL", "UFSETP",
+    "UFMNMX", "UFSET", "UFRND", "UF2I", "UF2IP", "UI2F", "UI2FP",
+})
+# Class 2 (BBBP): blocked, released by EXEMPT ONLY when bit 109 = 0 (Y=0)
+_RD14_BAR_CLASS2_OPS = frozenset({
+    "UMOV", "DADD", "DFMA", "DMUL", "DSETP", "DMNMX", "NOP", "DEPBAR",
+})
+# Port B 0.5/cy (2-cycle structural issue spacing) ops (RD14 LL-12 / LL-S8; excludes SM120 1.0/cy IADD!)
+_RD14_PORT_B_HALF_RATE_OPS = frozenset({
+    "IADD3", "LEA", "PRMT", "SHF", "BMSK", "SGXT", "LOP3", "SEL", "IABS",
+})
+# Unified variable-latency load ops sharing per-SBx counter (RD14 LL-4 FIRST_N 53->54 freeze)
+_RD14_UNIFIED_LOAD_SB_OPS = frozenset({
+    "LDG", "TLD", "TLD4", "TEX", "SULD",
+})
+# Consumers whose Ra/Rb slots suffer RD14 LL-11 / LL-S7 IMAD.WIDE Rd_hi S01..S03 silent corruption
+_RD14_WIDE_RDHI_RAB_OPS = frozenset({
+    "IMAD", "IADD3", "IADD", "LEA", "LOP3", "SHF", "SEL", "PRMT", "BMSK",
+    "SGXT", "IABS", "IDP", "VIMNMX", "IMNMX", "MOV", "ISETP",
+})
 
 _RD10_UMEMSETS_CONSUMERS = frozenset({
     "LDS", "LDSM", "STS", "STSM", "UTMASTG", "UBLKCP",
@@ -266,6 +341,158 @@ def _split_operands(body_nog):
     return [op.strip() for op in parts[1].split(",") if op.strip()]
 
 
+def decode_rd14_sched_mark(hi_word):
+    """Decode Blackwell RD14 `bits[124:122]` (`(hi_word >> 58) & 0x7`) scheduler mark.
+
+    Returns `(code: int, name: str)` where:
+      0b000 (0) = NONE, 0b001 (1) = START, 0b010 (2) = TILE, 0b100 (4) = END,
+      0b101 (5) = EXEMPT, and 0b011/0b110/0b111 (3/6/7) = hardware no-ops.
+    """
+    code = (int(hi_word) >> 58) & 0x7
+    return code, _RD14_SCHED_MARK_NAMES[code]
+
+
+def _parse_rd14_sched_mark(line):
+    """Extract RD14 `(code, name)` from control-bracket tag, inline `[EXEMPT]`/`[EX]`,
+    `bits[124:122]=101`, or raw 64-bit `hi=0x...` / `hi_word=0x...` annotations."""
+    cm = _RD14_CTRL_MARK_TAG_RE.search(line)
+    if cm:
+        tag = cm.group(1).strip().upper()
+        if "=" in tag:
+            tag = tag.split("=", 1)[1].strip()
+        if tag in _RD14_SCHED_MARK_ALIASES:
+            c = _RD14_SCHED_MARK_ALIASES[tag]
+            return c, _RD14_SCHED_MARK_NAMES[c]
+    im = _RD14_INLINE_MARK_RE.search(line)
+    if im:
+        c = _RD14_SCHED_MARK_ALIASES[im.group(1).upper()]
+        return c, _RD14_SCHED_MARK_NAMES[c]
+    bm = _RD14_BITS_124_122_RE.search(line)
+    if bm:
+        raw = bm.group(1)
+        c = int(raw, 2) if len(raw) == 3 else int(raw, 10)
+        return c & 0x7, _RD14_SCHED_MARK_NAMES[c & 0x7]
+    hm = _RD14_HI_WORD_RE.search(line)
+    if hm:
+        return decode_rd14_sched_mark(int(hm.group(1), 16))
+    return 0, "NONE"
+
+
+def _parse_carry_preds_rd14(base_op, mods, operands):
+    """Extract `(carry_out_preds, carry_in_preds)` as uppercase `'P0'..'P6'` strings for RD14 LL-9."""
+    if base_op not in ("IADD3", "IADD", "IMAD") or not operands:
+        return set(), set()
+    i = 1
+    out_preds = set()
+    max_pd = 2 if base_op in ("IADD3", "IADD") else 1
+    pd_scanned = 0
+    while i < len(operands) and pd_scanned < max_pd and _RD13_PRED_TOK_RE.match(operands[i]):
+        t = operands[i].strip().lstrip("!").upper()
+        if re.fullmatch(r"P\d+", t):
+            out_preds.add(t)
+        i += 1
+        pd_scanned += 1
+    in_preds = set()
+    if "X" in mods:
+        j = len(operands) - 1
+        while j >= i and _RD13_PRED_TOK_RE.match(operands[j]):
+            t = operands[j].strip().lstrip("!").upper()
+            if re.fullmatch(r"P\d+", t):
+                in_preds.add(t)
+            j -= 1
+    return out_preds, in_preds
+
+
+def _parse_written_preds_rd14(base_op, mods, operands):
+    """Extract any predicate registers `'P0'..'P6'` written by an instruction (for carry kill)."""
+    if not operands:
+        return set()
+    if base_op in ("IADD3", "IADD", "IMAD"):
+        out_p, _ = _parse_carry_preds_rd14(base_op, mods, operands)
+        return out_p
+    written = set()
+    if base_op in ("ISETP", "FSETP", "DSETP", "HSETP2", "PLOP3", "PSETP", "VOTE", "MATCH"):
+        for tok in operands[:2]:
+            t = tok.strip().lstrip("!").upper()
+            if re.fullmatch(r"P\d+", t):
+                written.add(t)
+    elif base_op in ("LOP3", "SHFL", "ATOMG", "ATOMS", "BAR"):
+        for tok in operands[:2]:
+            t = tok.strip().lstrip("!").upper()
+            if re.fullmatch(r"P\d+", t):
+                written.add(t)
+    elif base_op == "R2P":
+        # Conservative: R2P may overwrite any P0..P6
+        return {f"P{k}" for k in range(7)}
+    return written
+
+
+def _guards_mutually_exclusive(g1, g2):
+    """Return True iff guards `g1` and `g2` are exact complements (`@Px` vs `@!Px`)."""
+    if not g1 or not g2:
+        return False
+    u1, u2 = g1.upper(), g2.upper()
+    if u1 in ("@PT", "@!PT", "@UPT", "@!UPT") or u2 in ("@PT", "@!PT", "@UPT", "@!UPT"):
+        return False
+    return (u1 == "@!" + u2[1:]) or (u2 == "@!" + u1[1:])
+
+
+def _parse_ra_rb_gprs_rd14(base_op, mods, operands):
+    """Return GPR register numbers read on `Ra`/`Rb` (multiplier / ALU source) slots for RD14 LL-11.
+
+    Strictly excludes `IMAD.WIDE` 64-bit accumulator `Rc` (tier-1 bypass `4.24c`, legal down to `S01`)!
+    """
+    if base_op not in _RD14_WIDE_RDHI_RAB_OPS or not operands:
+        return set()
+    if base_op == "IMAD" and "MOV" in mods:
+        return set()
+    i = 0
+    if base_op == "ISETP":
+        while i < len(operands) and _RD13_PRED_TOK_RE.match(operands[i]):
+            i += 1
+        src_toks = operands[i : i + 2]
+    elif base_op == "LOP3":
+        if _RD13_PRED_TOK_RE.match(operands[0]):
+            i = 1
+        i += 1  # skip Rd
+        src_toks = operands[i : i + 3]
+    elif base_op in ("IADD3", "IADD"):
+        i = 1  # skip Rd
+        pd_scanned = 0
+        while i < len(operands) and pd_scanned < 2 and _RD13_PRED_TOK_RE.match(operands[i]):
+            i += 1
+            pd_scanned += 1
+        src_toks = operands[i : i + (3 if base_op == "IADD3" else 2)]
+    elif base_op == "IMAD":
+        i = 1  # skip Rd
+        if i < len(operands) and _RD13_PRED_TOK_RE.match(operands[i]):
+            i += 1  # skip optional Pd
+        src_toks = operands[i : i + 2]  # ONLY Ra & Rb (exclude Rc!)
+    else:
+        src_toks = operands[1:3]
+
+    out = set()
+    for tok in src_toks:
+        rm = _RD13_GPR_TOK_RE.match(tok)
+        if rm and rm.group(1) != "RZ":
+            out.add(int(rm.group(1)[1:]))
+    return out
+
+
+def _parse_imad_hi_rc_gpr_rd14(operands):
+    """Return integer register number of `Rc` on `IMAD.HI*` if `Rc` is a non-`RZ` GPR, else None."""
+    if len(operands) < 4:
+        return None
+    idx = 2 if _RD13_PRED_TOK_RE.match(operands[1]) else 1
+    rc_idx = idx + 2
+    if rc_idx >= len(operands):
+        return None
+    rm = _RD13_GPR_TOK_RE.match(operands[rc_idx])
+    if rm and rm.group(1) != "RZ":
+        return int(rm.group(1)[1:])
+    return None
+
+
 def _is_urz_token(tok):
     t = tok.strip().upper()
     if t.startswith(("-", "~", "|")):
@@ -281,7 +508,7 @@ def verify_rd8_scoreboard_and_war(
     allow_cctl_rml2=False,
     strict_usetmaxnreg_spin=False,
 ):
-    """Fail-closed RD8-RD13 Blackwell SASS soundness & portability verifier.
+    """Fail-closed RD8-RD14 Blackwell SASS soundness & portability verifier.
 
     Enforces silicon-certified P0 soundness laws on scheduled SASS lines:
       1. Universal `[Wx:Y:S01] -> [Bx]` (and `[Rx:Y:S01] -> [Bx]`) ban (RD8 Front U C12 / Front T C8).
@@ -304,8 +531,8 @@ def verify_rd8_scoreboard_and_war(
            non-`URZ` unused operand (`RD10_UF2FP_TRAP715`), 14 non-`EX2` packed `MUFU.{F16x2,BF16x2}`
            (`RD11_B300_MUFU_PACKED_TRAP715`), and `CS2UR` absent opcode (`RD13_B300_CS2UR_ABSENT_TRAP`).
      10. B300 portability checks (`target_arch="sm_103a"`):
-         - `BAR.SYNC.DEFER_BLOCKING` requires `stall >= 8` (`RD11_B300_BAR_DEFER_STALL_LT8`; even
-           `[Y:S01] + MEMBAR.SC.CTA` bypasses `8,101c` on B300!). On SM120 requires `stall >= 6`.
+         - `BAR.SYNC.DEFER_BLOCKING` requires cumulative `d >= 8` before `MEMBAR` (`RD11_B300_BAR_DEFER_STALL_LT8`;
+           even `[Y:S01] + MEMBAR.SC.CTA` bypasses `8,101c` on B300!), and `d >= 6` before any Class 1-3 op.
          - `BRA` / `BRA.U` requires `stall >= 4` (`RD11_B300_BRA_STALL_LT4`; `S01..S03` triggers B300
            wrong-path speculative fetch `+3.00c` diagonal `0x40/0x50/0x60` cliff & `+141.3%` `pJ_dyn`!).
      11. RD13 Wave-9 P0 special-register, barrier, `USETMAXREG` & TMA guards:
@@ -318,6 +545,25 @@ def verify_rd8_scoreboard_and_war(
          - `RD13_3WG_CTAPOOL_504_CAP`: 3-WG `USETMAXREG` sums `> 504` (`3x168`) deadlock `TRY_ALLOC`.
          - `RD13_USETMAXREG_UNGATED_SPIN`: emits `RuntimeWarning` (or fails closed when
            `strict_usetmaxnreg_spin=True`) on ungated `USETMAXREG.TRY_ALLOC` spin-wait (`+21-44 W` leak).
+     12. RD14 Wave-10 P0 deferred-barrier, `EXEMPT`, carry, `IMAD.WIDE`/`HI`, unified `SB`, & texture/surface guards:
+         - `RD14_BAR_DEFER_ARM_D6`: cumulative issue distance `d = S_bar + sum(S_intervening_ALU) >= 6`
+           after `BAR.*.DEFER_BLOCKING` before any Class 1-3 op (`S=5`/`d=5` slips `99.5-99.9%`; `[S00, Y=0]`
+           hard drain allowed; preserves B300 `>= S08` before `MEMBAR.SC.CTA`!).
+         - `RD14_BAR_EXEMPT_CLOBBER`: bans ANY `BAR.*` carrying `EXEMPT` (`bits[124:122] == 0b101`; clobbers
+           1-bit `pending_bar` latch, `444/444` stale; `SYNCS.ARRIVE [EX]` is 100% hardware-disjoint & safe!).
+         - `RD14_ASYNC_PROXY_DUAL_EXEMPT`: bans dual-`EXEMPT` `FENCE.VIEW.ASYNC.S + UBLKCP*` without
+           `MEMBAR.ALL.CTA` (`444/444` stale on B300 & `564/564` on SM120!).
+         - `RD14_P0_CARRY_STALL_FLOOR`: enforces `P0`-carry RAW floor `>= 4` for `IADD3/IADD3.X -> IADD3.X`,
+           `>= 5` for cross-pipe `IADD3/IADD3.X -> IMAD.X` on B300 (`32/32` fail at `S04`!), and SM120
+           Explorer-measured `>= 5` for native `IADD/IADD.X -> IADD.X/IADD3.X` (modeling Port B `0.5/cy`
+           `2`-cycle structural issue spacing so interleaved `ptxas` `IADD3.X` chains pass cleanly).
+         - `RD14_IMAD_WIDE_RDHI_S04` & `RD14_IMAD_HI_ODD_RC_TRAP715`: rejects `IMAD.WIDE*` `Rd+1` (`Rd_hi`)
+           consumed on `Ra`/`Rb` at `< 4` stall cycles (`S01..S03` silent corruption; `Rd->Rc` `4.24c` tier-1
+           is safe down to `S01`!) and rejects `IMAD.HI*` with odd non-`RZ` `Rc` (`CUresult = 715`!).
+         - `RD14_SB_FIRST_N_53` & `RD14_SUST_TO_TLD_STALE_L1`: unifies `LDG + TLD/TLD4/TEX/SULD` in per-`SBx`
+           load counter (`54` pending loads followed by any subsequent load freezes even onto an empty barrier!),
+           and rejects same-kernel `SUST -> TLD/TEX/TLD4` regardless of intervening `MEMBAR`/`CCTL.IVALL`
+           (`CCTL.IVALL` wipes ONLY `LDG` L1; cure via `SULD` or next kernel launch!).
 
     Raises RuntimeError (fail-closed) on any P0 violation. Returns total SASS instructions audited.
     """
@@ -335,6 +581,7 @@ def verify_rd8_scoreboard_and_war(
     prev_meta = None  # (idx, mnem, guard, set_bars, y_flag, stall, line_stripped)
     pending_lds = {}  # addr_reg -> list[dict(idx, rbar, wbar, line)]
     pending_sb = [0] * 6
+    pending_load_sb = [0] * 6  # RD14 LL-4 unified LDG + TLD/TLD4/TEX/SULD per-SBx counter
     dirty_umemsets_idx = None
     dirty_umemsets_line = None
 
@@ -347,8 +594,18 @@ def verify_rd8_scoreboard_and_war(
     saw_bar0_before_umr = False
     umr_role_counts = []  # list[(idx, count, stripped)]
 
+    # RD14 per-entry & per-BB trackers
+    bar_defer_pending = None      # (prod_idx, accum_d, prod_line)
+    saw_membar_all_cta = False
+    exempt_fence_async_s = None   # (idx, stripped)
+    saw_sust = None               # (idx, stripped) — per-entry only; CCTL.IVALL/MEMBAR do NOT clear!
+    carry_defs = {}               # pred -> (prod_idx, prod_base, prod_mnem, prod_guard, prod_issue_t, prod_line)
+    next_min_issue_t = 0
+    last_portb_05_t = None
+    imad_wide_rdhi_defs = {}      # reg_num -> (prod_idx, accum_stall, prod_line)
+
     def _finalize_entry():
-        nonlocal bar0_full_idx, bar0_partial_hits, umr_role_counts
+        nonlocal bar0_full_idx, bar0_partial_hits, umr_role_counts, bar_defer_pending, saw_sust
         if bar0_full_idx is not None and bar0_partial_hits:
             for b_idx, b_line in bar0_partial_hits:
                 violations.append(
@@ -367,9 +624,19 @@ def verify_rd8_scoreboard_and_war(
                     f"3-WG USETMAXREG sum {sums} = {tot} > {_RD13_3WG_CTAPOOL_MAX_REGS} (3x168 hard "
                     f"Blackwell 3-WG CTAPOOL ceiling; deadlocks TRY_ALLOC forever; RD13 II-6): `{u_line}`"
                 )
+        if bar_defer_pending is not None:
+            b_idx, b_dist, b_line = bar_defer_pending
+            if b_dist < 6:
+                violations.append(
+                    f"RD14_BAR_DEFER_ARM_D6 [{context}] insn#{b_idx}: "
+                    f"BAR.*.DEFER_BLOCKING ends block/entry with cumulative distance d={b_dist}c (< 6c floor; "
+                    f"require d = S_bar + sum(S_ALU) >= 6 or [S00, Y=0] hard drain; RD14 KK-1): `{b_line}`"
+                )
         bar0_full_idx = None
         bar0_partial_hits = []
         umr_role_counts = []
+        bar_defer_pending = None
+        saw_sust = None
 
     for idx, line in enumerate(lines):
         stripped = line.strip()
@@ -378,18 +645,30 @@ def verify_rd8_scoreboard_and_war(
             prev_meta = None
             pending_lds.clear()
             pending_sb = [0] * 6
+            pending_load_sb = [0] * 6
             dirty_umemsets_idx = None
             dirty_umemsets_line = None
             cs2r64_defs.clear()
             cs2ur_defs.clear()
             saw_pc_gate = False
             saw_bar0_before_umr = False
+            saw_membar_all_cta = False
+            exempt_fence_async_s = None
+            carry_defs.clear()
+            next_min_issue_t = 0
+            last_portb_05_t = None
+            imad_wide_rdhi_defs.clear()
             continue
 
         # Reset intra-BB stall trackers on branch target labels
         if re.match(r"^[A-Za-z_.][A-Za-z0-9_.$]*:\s*(?:\[|$)", stripped):
             cs2r64_defs.clear()
             cs2ur_defs.clear()
+            carry_defs.clear()
+            next_min_issue_t = 0
+            last_portb_05_t = None
+            imad_wide_rdhi_defs.clear()
+            saw_membar_all_cta = False
 
         m = _RD8_CTRL_RE.search(line)
         if not m:
@@ -402,8 +681,10 @@ def verify_rd8_scoreboard_and_war(
         wbar = int(wbar_s) if wbar_s != "-" else None
         y_flag = (y_s == "Y")
         stall = int(stall_s)
+        sched_mark_code, sched_mark_name = _parse_rd14_sched_mark(line)
+        is_exempt = (sched_mark_code == 5)
 
-        body = body.strip()
+        body = _RD14_BITS_124_122_RE.sub("", _RD14_INLINE_MARK_RE.sub("", body)).strip()
         guard = None
         gm = _RD8_GUARD_RE.match(body)
         if gm:
@@ -416,6 +697,13 @@ def verify_rd8_scoreboard_and_war(
         base_op = mnem_parts[0] if mnem_parts else ""
         mods = set(mnem_parts[1:])
         operands = _split_operands(body_nog)
+
+        # Compute effective issue timestamp honoring Port B 0.5/cy (2-cycle structural issue spacing)
+        is_portb_05 = base_op in _RD14_PORT_B_HALF_RATE_OPS
+        if is_portb_05 and last_portb_05_t is not None:
+            issue_t = max(next_min_issue_t, last_portb_05_t + 2)
+        else:
+            issue_t = next_min_issue_t
 
         # Rule 5: Universal Blackwell [Y=1, S12..S15] OPEX / silent stall-collapse ban (RD9 Front V)
         if y_flag and stall >= 12:
@@ -435,18 +723,35 @@ def verify_rd8_scoreboard_and_war(
                 f"(pass allow_cctl_rml2=True only for verified 128B-aligned dead scratch): `{stripped}`"
             )
 
-        # Rule 7: RD11 P0 54-op SB0..SB5 pending scoreboard cap (waits drain BEFORE current setter)
+        # Rule 7 & RD14 LL-4: Unified 54-op SB0..SB5 cap & FIRST_N 53->54 cross-barrier load freeze
         for wb in waits:
             pending_sb[wb] = 0
+            pending_load_sb[wb] = 0
         if base_op == "DEPBAR":
             dm = _RD11_DEPBAR_RE.search(body_nog)
             if dm:
                 sb_i = int(dm.group(1))
                 lim = int(dm.group(2), 0)
                 pending_sb[sb_i] = min(pending_sb[sb_i], lim)
+                pending_load_sb[sb_i] = min(pending_load_sb[sb_i], lim)
         set_bars_cur = {b for b in (rbar, wbar) if b is not None}
+        is_unified_load = base_op in _RD14_UNIFIED_LOAD_SB_OPS
+        if is_unified_load:
+            for sb_full in range(6):
+                if pending_load_sb[sb_full] >= _RD11_SB_MAX_PENDING:
+                    violations.append(
+                        f"RD14_SB_FIRST_N_53 [{context}] insn#{idx} (SB{sb_full}): "
+                        f"{mnem} issued while SB{sb_full} already holds {pending_load_sb[sb_full]} "
+                        f"unwaited unified LDG+TLD/TLD4/TEX/SULD load(s) (>= {_RD11_SB_MAX_PENDING}); "
+                        f"reaching 54 loads on SB{sb_full} freezes the very next load even onto an "
+                        f"empty barrier (cap at <= 53 when any load follows before draining; "
+                        f"RD14 LL-4 FIRST_N 53->54): `{stripped}`"
+                    )
+                    break
         for sb_i in sorted(set_bars_cur):
             pending_sb[sb_i] += 1
+            if is_unified_load:
+                pending_load_sb[sb_i] += 1
             if pending_sb[sb_i] > _RD11_SB_MAX_PENDING:
                 violations.append(
                     f"RD11_SB_OVERFLOW_54 [{context}] insn#{idx} (SB{sb_i}): "
@@ -454,6 +759,19 @@ def verify_rd8_scoreboard_and_war(
                     f"Blackwell FIFO cliff; stripe across free scoreboards e.g. W4/W5 for 3.68-4.09x "
                     f"issue rescue; RD11 Front AA): `{stripped}`"
                 )
+
+        # Rule 12f (RD14 P0 LL-8): Same-kernel SUST -> TLD/TEX/TLD4 stale-L1 hazard (CCTL.IVALL-immune!)
+        if base_op == "SUST":
+            if saw_sust is None:
+                saw_sust = (idx, stripped)
+        elif saw_sust is not None and base_op in ("TLD", "TLD4", "TEX"):
+            s_idx, s_line = saw_sust
+            violations.append(
+                f"RD14_SUST_TO_TLD_STALE_L1 [{context}] insn#{s_idx}->#{idx}: "
+                f"same-kernel {mnem} after SUST `{s_line}` reads 16/16 stale L1 data regardless of "
+                f"intervening MEMBAR/FENCE/BAR/CCTL.IVALL (CCTL.IVALL wipes ONLY LDG L1, leaving "
+                f"TLD 2D & SULD resident; cure ONLY via SULD or next kernel launch; RD14 LL-8): `{stripped}`"
+            )
 
         # Rule 8: RD10 P0 UMEMSETS URZ-only & mandatory FENCE.VIEW.ASYNC.S
         if base_op == "FENCE" and {"VIEW", "ASYNC", "S"}.issubset(mods):
@@ -479,6 +797,51 @@ def verify_rd8_scoreboard_and_war(
             )
             dirty_umemsets_idx = None
             dirty_umemsets_line = None
+
+        # Rule 12b (RD14 P0 KK-3 & KK-4): BAR.* [EXEMPT] 1-bit pending_bar clobber ban
+        # & dual-EXEMPT FENCE.VIEW.ASYNC.S + UBLKCP* without MEMBAR.ALL.CTA
+        if base_op == "BAR" and is_exempt:
+            violations.append(
+                f"RD14_BAR_EXEMPT_CLOBBER [{context}] insn#{idx}: "
+                f"{mnem} carries EXEMPT (bits[124:122]=0b101, mark={sched_mark_name}) which clobbers "
+                f"the warp's 1-bit pending_bar latch (444/444 stale; BAR.ARV [EX] clobbers exact N-1 "
+                f"non-completing warps; SYNCS.ARRIVE [EX] is hardware-disjoint & safe; RD14 KK-3): `{stripped}`"
+            )
+        if base_op == "BAR":
+            saw_membar_all_cta = False
+            exempt_fence_async_s = None
+        elif base_op == "MEMBAR" and "ALL" in mods:
+            saw_membar_all_cta = True
+            exempt_fence_async_s = None
+        elif base_op in ("STS", "STSM", "UMEMSETS"):
+            saw_membar_all_cta = False
+        elif base_op == "FENCE" and {"VIEW", "ASYNC", "S"}.issubset(mods):
+            if is_exempt and not saw_membar_all_cta:
+                exempt_fence_async_s = (idx, stripped)
+            else:
+                exempt_fence_async_s = None
+        elif base_op in ("UBLKCP", "UBLKRED"):
+            if is_exempt and exempt_fence_async_s is not None:
+                f_idx, f_line = exempt_fence_async_s
+                violations.append(
+                    f"RD14_ASYNC_PROXY_DUAL_EXEMPT [{context}] insn#{f_idx}->#{idx}: "
+                    f"dual-EXEMPT FENCE.VIEW.ASYNC.S (`{f_line}`) + {mnem} [EXEMPT] without "
+                    f"MEMBAR.ALL.CTA (Class-3 BBBB wall) causes 100% stale async-proxy reads "
+                    f"(444/444 B300 / 564/564 SM120; RD14 KK-4): `{stripped}`"
+                )
+            exempt_fence_async_s = None
+            saw_membar_all_cta = False
+
+        # Rule 12d (RD14 P0 LL-11): IMAD.HI* odd non-RZ Rc Trap 715
+        if base_op == "IMAD" and "HI" in mods:
+            rc_num = _parse_imad_hi_rc_gpr_rd14(operands)
+            if rc_num is not None and (rc_num % 2 == 1):
+                violations.append(
+                    f"RD14_IMAD_HI_ODD_RC_TRAP715 [{context}] insn#{idx}: "
+                    f"{mnem} has odd non-RZ Rc=R{rc_num} (Rc % 2 == 1); IMAD.HI* requires an "
+                    f"even-aligned 64-bit Rc pair R[c+1:c] or RZ and hard-traps "
+                    f"CUDA_ERROR_ILLEGAL_INSTRUCTION (CUresult = 715; RD14 LL-11): `{stripped}`"
+                )
 
         # Rule 9: RD10/RD11 P0 Architecture Trap 715 guards
         if base_op in ("UFHADD", "UFHFMA") and (not is_b300):
@@ -550,6 +913,10 @@ def verify_rd8_scoreboard_and_war(
         if base_op in ("BAR", "BSYNC"):
             cs2r64_defs.clear()
             cs2ur_defs.clear()
+            carry_defs.clear()
+            next_min_issue_t = 0
+            last_portb_05_t = None
+            imad_wide_rdhi_defs.clear()
         else:
             rd13_dsts, rd13_srcs = _parse_gpr_srcs_and_dsts_rd13(base_op, mods, operands)
             if cs2r64_defs and rd13_srcs:
@@ -598,6 +965,68 @@ def verify_rd8_scoreboard_and_war(
                     if "32" not in mods:
                         cs2ur_defs[un_c + 1] = (idx, 0, "hi", stripped)
 
+            # Rule 12c (RD14 P0 LL-9 / LL-S6): Pipe-pair-dependent P0-carry bypass floor
+            #   - IADD3/IADD3.X -> IADD3.X: >= 4c (SM120 & B300)
+            #   - IADD3/IADD3.X -> IMAD*.X: >= 5c on B300 (32/32 FAIL at S04!), >= 4c on SM120
+            #   - Native IADD/IADD.X -> IADD.X/IADD3.X: >= 5c on SM120 (Explorer-measured LL-S6; IADD->IMAD.X >= 4c)
+            if carry_defs and "X" in mods and base_op in ("IADD3", "IADD", "IMAD"):
+                _, cin_preds = _parse_carry_preds_rd14(base_op, mods, operands)
+                for cp in sorted(cin_preds):
+                    if cp in carry_defs:
+                        p_idx, p_base, p_mnem, p_guard, p_issue_t, p_line = carry_defs[cp]
+                        if _guards_mutually_exclusive(p_guard, guard):
+                            continue
+                        dt = issue_t - p_issue_t
+                        if base_op == "IMAD":
+                            req_c = 5 if is_b300 else 4
+                            prov = (
+                                "B300 cross-pipe Port-B -> Class-A IADD3->IMAD.X fails 32/32 at S04 (RD14 LL-9)"
+                                if is_b300
+                                else "Blackwell P0-carry floor (RD14 LL-9/LL-S6)"
+                            )
+                        elif (not is_b300) and p_base == "IADD":
+                            req_c = 5
+                            prov = "SM120 Explorer-measured native IADD/IADD.X -> IADD.X/IADD3.X fails 32/32 at S04 (RD14 LL-S6)"
+                        else:
+                            req_c = 4
+                            prov = "intra-Port-B IADD3/IADD3.X -> IADD3.X has zero interlock below S04 (RD14 LL-9)"
+                        if dt < req_c:
+                            violations.append(
+                                f"RD14_P0_CARRY_STALL_FLOOR [{context}] insn#{p_idx}->#{idx}: "
+                                f"{mnem} consumes carry {cp} from {p_mnem} after {dt}c (< {req_c}c floor; "
+                                f"{prov}): `{p_line}` -> `{stripped}`"
+                            )
+
+            written_preds = _parse_written_preds_rd14(base_op, mods, operands)
+            if guard is None:
+                for wp in written_preds:
+                    carry_defs.pop(wp, None)
+            if base_op in ("IADD3", "IADD"):
+                c_outs, _ = _parse_carry_preds_rd14(base_op, mods, operands)
+                for wp in c_outs:
+                    carry_defs[wp] = (idx, base_op, mnem, guard, issue_t, stripped)
+
+            # Rule 12e (RD14 P0 LL-11 / LL-S7): IMAD.WIDE* Rd_hi (Rd+1) -> Ra/Rb < 4c silent corruption hole
+            if imad_wide_rdhi_defs:
+                rab_srcs = _parse_ra_rb_gprs_rd14(base_op, mods, operands)
+                for sr in sorted(rab_srcs):
+                    if sr in imad_wide_rdhi_defs:
+                        p_idx, acc_st, p_line = imad_wide_rdhi_defs[sr]
+                        if acc_st < 4:
+                            violations.append(
+                                f"RD14_IMAD_WIDE_RDHI_S04 [{context}] insn#{p_idx}->#{idx}: "
+                                f"{mnem} reads IMAD.WIDE Rd_hi R{sr} on Ra/Rb after {acc_st}c (< 4c floor; "
+                                f"S01..S03 silently corrupts 26/32 lanes on B300 & 11-26/32 on SM120; "
+                                f"Rd->Rc 64b acc is 4.24c safe down to S01; RD14 LL-11): `{p_line}` -> `{stripped}`"
+                            )
+            if guard is None:
+                for dg in rd13_dsts:
+                    imad_wide_rdhi_defs.pop(dg, None)
+            if base_op == "IMAD" and "WIDE" in mods and operands:
+                dm_w = _RD13_GPR_TOK_RE.match(operands[0])
+                if dm_w and dm_w.group(1) != "RZ":
+                    imad_wide_rdhi_defs[int(dm_w.group(1)[1:]) + 1] = (idx, 0, stripped)
+
             step_st = max(1, stall)
             if cs2r64_defs:
                 cs2r64_defs = {
@@ -610,6 +1039,21 @@ def verify_rd8_scoreboard_and_war(
                     uk: (pi, ast + step_st, ht, pl)
                     for uk, (pi, ast, ht, pl) in cs2ur_defs.items()
                     if (ast + step_st) < 6
+                }
+            if imad_wide_rdhi_defs:
+                imad_wide_rdhi_defs = {
+                    rk: (pi, ast + step_st, pl)
+                    for rk, (pi, ast, pl) in imad_wide_rdhi_defs.items()
+                    if (ast + step_st) < 4
+                }
+            if is_portb_05:
+                last_portb_05_t = issue_t
+            next_min_issue_t = issue_t + step_st
+            if carry_defs:
+                carry_defs = {
+                    pk: entry
+                    for pk, entry in carry_defs.items()
+                    if (next_min_issue_t - entry[4]) < 10
                 }
 
         # Rule 11c (RD13 P0): BAR 0 partial-count Trap 715 & producer-consumer barrier gate tracking
@@ -674,17 +1118,51 @@ def verify_rd8_scoreboard_and_war(
                     else:
                         spin_warnings.append(msg)
 
-        # Rule 10: RD11 B300 portability checks (BAR.SYNC.DEFER_BLOCKING >= S08 & BRA >= S04)
-        if mnem.startswith("BAR.SYNC.DEFER_BLOCKING"):
-            min_bar_stall = 8 if is_b300 else 6
-            if stall < min_bar_stall:
-                code = "RD11_B300_BAR_DEFER_STALL_LT8" if is_b300 else "RD11_SM120_BAR_DEFER_STALL_LT6"
-                violations.append(
-                    f"{code} [{context}] insn#{idx}: "
-                    f"{mnem} carries S{stall:02d} (< S{min_bar_stall:02d}); on B300 even "
-                    f"BAR.SYNC.DEFER_BLOCKING [Y:S01] + MEMBAR.SC.CTA bypasses by 8,101c "
-                    f"(require >= S{min_bar_stall:02d} before MEMBAR.SC.CTA; RD11 Front BB): `{stripped}`"
-                )
+        # Rule 10 & Rule 12a (RD11/RD14 P0 KK-1/KK-2): Deferred-barrier cumulative arming law
+        #   - `d = S_bar + sum(S_intervening_ALU) >= 6` before any Class 1-3 op on SM120 & B300
+        #   - Preserves B300 `>= S08` before `MEMBAR` (`RD11_B300_BAR_DEFER_STALL_LT8`)
+        #   - `[S00, Y=0]` is a hard pipeline drain (blocks even Class-0 ALU & overrides EXEMPT)
+        if bar_defer_pending is not None:
+            b_idx, b_dist, b_line = bar_defer_pending
+            class0_ops = _RD14_BAR_CLASS0_COMMON if is_b300 else (_RD14_BAR_CLASS0_COMMON | _RD14_BAR_CLASS0_SM120)
+            is_class0 = base_op in class0_ops
+            is_class3 = (base_op == "MEMBAR")
+            is_class2 = (
+                base_op in _RD14_BAR_CLASS2_OPS
+                or (base_op in ("BRA", "BRX", "BRXU") and guard is None)
+            )
+            if is_class0:
+                if stall == 0 and not y_flag:
+                    bar_defer_pending = None
+                else:
+                    bar_defer_pending = (b_idx, b_dist + stall, b_line)
+            else:
+                released_by_exempt = is_exempt and (not is_class3) and ((not is_class2) or (not y_flag))
+                if released_by_exempt:
+                    bar_defer_pending = (b_idx, b_dist + stall, b_line)
+                else:
+                    if b_dist < 6:
+                        violations.append(
+                            f"RD14_BAR_DEFER_ARM_D6 [{context}] insn#{b_idx}->#{idx}: "
+                            f"BAR.*.DEFER_BLOCKING cumulative issue distance d={b_dist}c (< 6c floor) "
+                            f"before Class 1-3 op `{mnem}` (S=5 / d=5 slips 99.5-99.9% under SMSP contention; "
+                            f"require d = S_bar + sum(S_ALU) >= 6 or [S00, Y=0] hard drain; RD14 KK-1): "
+                            f"`{b_line}` -> `{stripped}`"
+                        )
+                    if is_b300 and base_op == "MEMBAR" and b_dist < 8:
+                        violations.append(
+                            f"RD11_B300_BAR_DEFER_STALL_LT8 [{context}] insn#{b_idx}->#{idx}: "
+                            f"BAR.*.DEFER_BLOCKING cumulative distance d={b_dist}c (< S08) before "
+                            f"{mnem} on {target_arch}; on B300 even BAR.SYNC.DEFER_BLOCKING [Y:S01] + "
+                            f"MEMBAR.SC.CTA bypasses by 8,101c (require >= S08 before MEMBAR.SC.CTA; "
+                            f"RD11 Front BB): `{b_line}` -> `{stripped}`"
+                        )
+                    bar_defer_pending = None
+
+        if base_op == "BAR" and "DEFER_BLOCKING" in mods:
+            if not (stall == 0 and not y_flag):
+                bar_defer_pending = (idx, stall, stripped)
+
         if is_b300 and base_op == "BRA" and stall < 4:
             violations.append(
                 f"RD11_B300_BRA_STALL_LT4 [{context}] insn#{idx}: "
@@ -774,6 +1252,10 @@ def verify_rd8_scoreboard_and_war(
             pending_lds.clear()
             cs2r64_defs.clear()
             cs2ur_defs.clear()
+            carry_defs.clear()
+            next_min_issue_t = 0
+            last_portb_05_t = None
+            imad_wide_rdhi_defs.clear()
         else:
             prev_meta = (idx, mnem, guard, set_bars_cur, y_flag, stall, stripped)
 
@@ -785,7 +1267,7 @@ def verify_rd8_scoreboard_and_war(
     if violations:
         summary = "\n  ".join(violations[:8])
         raise RuntimeError(
-            f"RD8-RD13 Blackwell SASS verification FAILED ({len(violations)} finding(s)):\n  {summary}"
+            f"RD8-RD14 Blackwell SASS verification FAILED ({len(violations)} finding(s)):\n  {summary}"
         )
     return insns_audited
 
@@ -797,9 +1279,10 @@ def verify_b300_portability(
     allow_cctl_rml2=False,
     strict_usetmaxnreg_spin=False,
 ):
-    """Fail-closed B300 (`sm_103a`) portability audit (adds BAR.SYNC.DEFER_BLOCKING >= S08, BRA >= S04,
-    17 SM120 UFPU Trap 715, 14 packed MUFU Trap 715, and RD13 B300 CS2UR-absent Trap 715 checks on
-    top of RD8-RD13 universal guards)."""
+    """Fail-closed B300 (`sm_103a`) portability audit (adds BAR.SYNC.DEFER_BLOCKING >= S08 before
+    MEMBAR.SC.CTA & d >= 6 before Class 1-3 ops, BRA >= S04, 17 SM120 UFPU Trap 715, 14 packed
+    MUFU Trap 715, RD13 B300 CS2UR-absent Trap 715, and RD14 B300 IADD3->IMAD.X >= S05 carry floor
+    checks on top of RD8-RD14 universal guards)."""
     return verify_rd8_scoreboard_and_war(
         lines,
         context=context,
@@ -917,7 +1400,7 @@ def check_rd12_b300_smem_portability_warnings(lines, context="schedule"):
 
 
 def assemble_cubin(sass_lines, out_cubin, keep_sass=False, target_arch="sm_120a"):
-    """Assemble SASS lines with cubit and audit RD7 #024 RFC + RD8-RD12 scoreboard/WAR/Trap715 + OPEX errors."""
+    """Assemble SASS lines with cubit and audit RD7 #024 RFC + RD8-RD14 scoreboard/WAR/Trap715/RD14 guards + OPEX errors."""
     try:
         from fused_blocks import verify_zero_write_snoop_rfc
     except ImportError:
